@@ -10,7 +10,7 @@
   <app-skeleton-home />
   } @else {
   <app-header [title]="'Buenos días'" />
-  <main class="flex flex-col gap-4 px-3.5">
+  <main class="home__enter flex flex-col gap-4 px-3.5">
     <app-day-schedule-card
       [date]="getFormattedDate()"
       [events]="events"

@@ -1,6 +1,6 @@
 import { CommonModule } from '@angular/common';
 import type { OnInit } from '@angular/core';
-import { Component, inject, signal } from '@angular/core';
+import { Component, HostListener, inject, signal } from '@angular/core';
 import { IonContent, IonRefresher, IonRefresherContent } from '@ionic/angular';
 
 import { SkeletonHomeComponent } from '../../../shared/components/skeletons/skeleton-home/skeleton-home.component';
@@ -32,6 +32,7 @@ import { ShoppingCardComponent } from '../components/shopping-card/shopping-card
     DecisionCardComponent,
   ],
   templateUrl: './home.page.html',
+  styleUrls: ['./home.page.scss'],
 })
 export class HomePage implements OnInit {
   currentDate: Date = new Date();
@@ -51,6 +52,24 @@ export class HomePage implements OnInit {
   currentUserName = signal('');
   hoy: string = '';
   private refreshing = false;
+
+  private readonly enterClass = 'home__enter';
+
+  @HostListener('ionViewWillEnter')
+  onViewWillEnter(): void {
+    this.replayEnterAnimation();
+  }
+
+  private replayEnterAnimation(): void {
+    const target = document.querySelector<HTMLElement>(`.${this.enterClass}`);
+    if (!target) {
+      requestAnimationFrame(() => this.replayEnterAnimation());
+      return;
+    }
+    target.classList.remove(this.enterClass);
+    void target.offsetWidth;
+    target.classList.add(this.enterClass);
+  }
 
   async ngOnInit(): Promise<void> {
     await this.refresh();

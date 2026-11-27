@@ -7,6 +7,7 @@ import { IonContent } from '@ionic/angular';
   standalone: true,
   imports: [IonContent],
   templateUrl: './event-form.component.html',
+  styleUrls: ['./event-form.component.scss'],
 })
 export class EventFormComponent {
   private readonly router = inject(Router);
