@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, inject, signal } from '@angular/core';
+import { Component, HostListener, inject, signal } from '@angular/core';
 import type { OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
@@ -16,6 +16,7 @@ import { ListsService, type WorkspaceList, type WorkspaceListItem } from '../../
   standalone: true,
   imports: [CommonModule, FormsModule, IonContent, HeaderComponent, SegmentedTabsComponent, SkeletonListsComponent],
   templateUrl: './organize.page.html',
+  styleUrls: ['./organize.page.scss'],
 })
 export class OrganizePage implements OnInit, OnDestroy {
   private readonly listsService = inject(ListsService);
@@ -38,6 +39,24 @@ export class OrganizePage implements OnInit, OnDestroy {
   newListNameText = '';
   newItemNameText = '';
   hideClearConfirmationValue = false;
+
+  private readonly enterClass = 'organize__enter';
+
+  @HostListener('ionViewWillEnter')
+  onViewWillEnter(): void {
+    this.replayEnterAnimation();
+  }
+
+  private replayEnterAnimation(): void {
+    const target = document.querySelector<HTMLElement>(`.${this.enterClass}`);
+    if (!target) {
+      requestAnimationFrame(() => this.replayEnterAnimation());
+      return;
+    }
+    target.classList.remove(this.enterClass);
+    void target.offsetWidth;
+    target.classList.add(this.enterClass);
+  }
 
   async ngOnInit(): Promise<void> {
     await this.listsService.load();

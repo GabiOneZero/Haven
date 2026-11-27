@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { Component, DestroyRef, inject, signal, type OnInit } from '@angular/core';
+import { Component, DestroyRef, HostListener, inject, signal, type OnInit } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Browser } from '@capacitor/browser';
@@ -70,6 +70,23 @@ export class CalendarPage implements OnInit {
   readonly weekDays = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
 
   private refreshPromise: Promise<void> | null = null;
+  private readonly enterClass = 'calendar__enter';
+
+  @HostListener('ionViewWillEnter')
+  onViewWillEnter(): void {
+    this.replayEnterAnimation();
+  }
+
+  private replayEnterAnimation(): void {
+    const target = document.querySelector<HTMLElement>(`.${this.enterClass}`);
+    if (!target) {
+      requestAnimationFrame(() => this.replayEnterAnimation());
+      return;
+    }
+    target.classList.remove(this.enterClass);
+    void target.offsetWidth;
+    target.classList.add(this.enterClass);
+  }
 
   ngOnInit(): void {
     void this.loadCurrentUserName();

@@ -93,6 +93,26 @@ describe('HomePage', () => {
     expect(component).toBeTruthy();
   });
 
+  it('animates the home view only after navigating back to it', async () => {
+    await vi.waitFor(() => expect(component.homeLoading()).toBe(false));
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    const main = host.querySelector('main') as HTMLElement;
+
+    host.dispatchEvent(new Event('ionViewWillEnter'));
+    expect(main.classList.contains('home__enter')).toBe(false);
+    expect(component.hasLeftView()).toBe(false);
+
+    host.dispatchEvent(new Event('ionViewDidLeave'));
+    fixture.detectChanges();
+    expect(main.classList.contains('home__enter')).toBe(true);
+
+    document.body.appendChild(host);
+    host.dispatchEvent(new Event('ionViewWillEnter'));
+    expect(main.classList.contains('home__enter')).toBe(true);
+    document.body.removeChild(host);
+  });
+
   it('should display the latest moods returned by the service', async () => {
     await vi.waitFor(() => expect(component.homeLoading()).toBe(false));
     expect(component.moods()).not.toBeNull();

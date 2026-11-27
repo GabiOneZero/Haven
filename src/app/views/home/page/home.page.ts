@@ -54,10 +54,19 @@ export class HomePage implements OnInit {
   private refreshing = false;
 
   private readonly enterClass = 'home__enter';
+  readonly hasLeftView = signal(false);
 
   @HostListener('ionViewWillEnter')
   onViewWillEnter(): void {
+    if (!this.hasLeftView()) {
+      return;
+    }
     this.replayEnterAnimation();
+  }
+
+  @HostListener('ionViewDidLeave')
+  onViewDidLeave(): void {
+    this.hasLeftView.set(true);
   }
 
   private replayEnterAnimation(): void {
