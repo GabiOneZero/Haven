@@ -7,6 +7,7 @@ import { TagComponent } from '../tag/tag.component';
   standalone: true,
   imports: [TagComponent],
   templateUrl: './event-card.component.html',
+  styleUrl: './event-card.component.scss',
 })
 export class EventCardComponent {
   @Input({ required: true }) title!: string;

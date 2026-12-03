@@ -1,9 +1,9 @@
 <article
-  class="event-card rounded-2xl border border-(--haven-card-border) border-l-4 bg-(--haven-feature-card-bg) p-3 text-(--haven-feature-card-text)"
-  [style.border-left-color]="accentColor"
+  class="event-card rounded-2xl bg-(--haven-feature-card-bg) p-3 text-(--haven-feature-card-text)"
+  [style.--event-card-accent]="accentColor"
 >
   <div class="flex items-baseline justify-between gap-3">
-    <h3 class="event-card-title m-0 min-w-0 text-[0.95rem] font-bold leading-[1.35]">{{ title }}</h3>
+    <h3 class="event-card-title min-w-0">{{ title }}</h3>
     <app-tag
       [label]="tagLabel"
       [backgroundColor]="tagBackgroundColor"
