@@ -10,6 +10,7 @@ import {
   type CalendarSource,
 } from '../../../shared/services/calendar.service';
 import { MoodService } from '../../../shared/services/mood.service';
+
 import { CalendarPage } from './calendar.page';
 
 const calendarServiceMock = {
@@ -25,6 +26,7 @@ const calendarServiceMock = {
     }),
   ),
   invalidateCache: vi.fn(),
+  deleteEvent: vi.fn(),
 };
 
 describe('CalendarPage', () => {
@@ -35,6 +37,7 @@ describe('CalendarPage', () => {
     calendarServiceMock.getConnectionStatus.mockReset().mockResolvedValue({ kind: 'connected', events: [] });
     calendarServiceMock.getEvents.mockReset().mockResolvedValue({ events: [], failedSources: [] });
     calendarServiceMock.invalidateCache.mockReset();
+    calendarServiceMock.deleteEvent.mockReset().mockResolvedValue(undefined);
 
     await TestBed.configureTestingModule({
       imports: [CalendarPage],
@@ -66,6 +69,14 @@ describe('CalendarPage', () => {
   it('starts on the Calendar view with today selected', () => {
     expect(component.activeView()).toBe('calendar');
     expect(component.selectedDate().toDateString()).toBe(new Date().toDateString());
+  });
+
+  it('shows the agenda date and calendar month in lowercase', () => {
+    component.selectedDate.set(new Date(2026, 11, 3));
+    component.month.set(new Date(2026, 11, 1));
+
+    expect(component.selectedDateLabel).toBe('3 de diciembre');
+    expect(component.monthLabel).toBe('diciembre de 2026');
   });
 
   it('switches between Calendar and Eventos without changing the selected date', () => {
@@ -225,5 +236,53 @@ describe('CalendarPage', () => {
     expect(component.connectionError()).toBe('Calendar unavailable');
     expect(component.loading()).toBe(false);
     expect(complete).toHaveBeenCalledOnce();
+  });
+
+  it('asks for confirmation before deleting an event and refreshes after confirmation', async () => {
+    const event: CalendarEvent = {
+      id: 'event-1',
+      calendarId: 'primary',
+      eventId: 'event-1',
+      title: 'Cine',
+      source: 'personal',
+      start: new Date(2026, 10, 27, 10),
+      end: new Date(2026, 10, 27, 11),
+      allDay: false,
+    };
+
+    component.requestDeleteEvent(event);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('[role="alertdialog"]')).not.toBeNull();
+    component.cancelDeleteEvent();
+    expect(calendarServiceMock.deleteEvent).not.toHaveBeenCalled();
+
+    component.requestDeleteEvent(event);
+    await component.confirmDeleteEvent();
+
+    expect(calendarServiceMock.deleteEvent).toHaveBeenCalledWith(event);
+    expect(component.pendingDeleteEvent()).toBeNull();
+    expect(calendarServiceMock.invalidateCache).toHaveBeenCalled();
+  });
+
+  it('keeps the confirmation open and displays an error when deletion fails', async () => {
+    const event: CalendarEvent = {
+      id: 'event-2',
+      calendarId: 'primary',
+      eventId: 'event-2',
+      title: 'Cena',
+      source: 'personal',
+      start: new Date(2026, 10, 27, 19),
+      end: new Date(2026, 10, 27, 20),
+      allDay: false,
+    };
+    calendarServiceMock.deleteEvent.mockRejectedValueOnce(new Error('No tienes permisos.'));
+    component.requestDeleteEvent(event);
+
+    await component.confirmDeleteEvent();
+
+    expect(component.pendingDeleteEvent()).toBe(event);
+    expect(component.deleteError()).toBe('No tienes permisos.');
+    expect(component.deletingEvent()).toBe(false);
   });
 });

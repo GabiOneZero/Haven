@@ -6,6 +6,8 @@ import { CalendarError, CalendarService, type CreateCalendarEventInput } from '.
 import { SupabaseService } from './supabase.service';
 
 const CREATE_EVENT_URL = 'https://idwvzaculamfmywkbbou.supabase.co/functions/v1/google-calendar-oauth/create-event';
+const UPDATE_EVENT_URL = 'https://idwvzaculamfmywkbbou.supabase.co/functions/v1/google-calendar-oauth/update-event';
+const DELETE_EVENT_URL = 'https://idwvzaculamfmywkbbou.supabase.co/functions/v1/google-calendar-oauth/delete-event';
 const PUBLISHABLE_KEY = 'sb_publishable__wT0kabupLV4Dg4KvMhOcw_leS3TDkZ';
 
 function createSession(): Session {
@@ -328,5 +330,61 @@ describe('CalendarService', () => {
 
     expect(rejection).toBeInstanceOf(CalendarError);
     expect((rejection as CalendarError).code).toBe('unknown');
+  });
+
+  it('updates an event in its existing calendar and clears optional text fields', async () => {
+    fetchMock.mockResolvedValueOnce(createResponse({ updated: true }, 200));
+
+    await service.updateEvent(
+      { eventId: 'google-event-2', source: 'shared' },
+      {
+        title: 'Cine',
+        date: '2026-11-27',
+        allDay: false,
+        startTime: '10:00',
+        endTime: '12:00',
+      },
+    );
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+    expect(url).toBe(UPDATE_EVENT_URL);
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      calendar: 'shared',
+      title: 'Cine',
+      date: '2026-11-27',
+      allDay: false,
+      startTime: '10:00',
+      endTime: '12:00',
+      timeZone: 'Europe/Madrid',
+      eventId: 'google-event-2',
+      location: '',
+      description: '',
+    });
+  });
+
+  it('deletes an event using its source calendar and reports service errors', async () => {
+    fetchMock.mockResolvedValueOnce(createResponse({ deleted: true }, 200));
+
+    await service.deleteEvent({ eventId: 'google-event-3', source: 'personal' });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit | undefined];
+    expect(url).toBe(DELETE_EVENT_URL);
+    expect(init?.method).toBe('POST');
+    expect(JSON.parse(init?.body as string)).toEqual({
+      calendar: 'personal',
+      eventId: 'google-event-3',
+    });
+
+    fetchMock.mockResolvedValueOnce(
+      createResponse({ code: 'event_not_found', message: 'El evento ya no existe.' }, 404),
+    );
+    const rejection = await service
+      .deleteEvent({ eventId: 'missing', source: 'personal' })
+      .catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(CalendarError);
+    expect((rejection as CalendarError).code).toBe('event_not_found');
+    expect((rejection as CalendarError).message).toBe('El evento ya no existe.');
   });
 });

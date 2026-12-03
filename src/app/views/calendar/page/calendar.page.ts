@@ -62,6 +62,9 @@ export class CalendarPage implements OnInit {
   readonly month = signal(this.startOfMonth(new Date()));
   readonly selectedDate = signal(this.startOfDay(new Date()));
   readonly events = signal<CalendarEvent[]>([]);
+  readonly pendingDeleteEvent = signal<CalendarEvent | null>(null);
+  readonly deletingEvent = signal(false);
+  readonly deleteError = signal<string | null>(null);
 
   readonly viewTabs: readonly SegmentedTabOption[] = [
     { id: 'calendar', label: 'Calendar' },
@@ -135,16 +138,11 @@ export class CalendarPage implements OnInit {
   }
 
   get monthLabel(): string {
-    const label = this.month()
-      .toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })
-      .replace(/\b\w/g, (letter) => letter.toUpperCase());
-    return label;
+    return this.month().toLocaleDateString('es-ES', { month: 'long', year: 'numeric' });
   }
 
   get selectedDateLabel(): string {
-    return this.selectedDate()
-      .toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })
-      .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    return this.selectedDate().toLocaleDateString('es-ES', { day: 'numeric', month: 'long' });
   }
 
   get connectionButtonLabel(): string {
@@ -335,6 +333,41 @@ export class CalendarPage implements OnInit {
 
   getUpcomingEventMetaLines(event: CalendarEvent): string[] {
     return this.buildEventMetaLines(event, `${this.formatEventDate(event)} · ${this.formatEventTime(event)}`);
+  }
+
+  editEvent(event: CalendarEvent): void {
+    void this.router.navigateByUrl('/tabs/event-form', { state: { event } });
+  }
+
+  requestDeleteEvent(event: CalendarEvent): void {
+    this.pendingDeleteEvent.set(event);
+    this.deleteError.set(null);
+  }
+
+  cancelDeleteEvent(): void {
+    if (!this.deletingEvent()) {
+      this.pendingDeleteEvent.set(null);
+      this.deleteError.set(null);
+    }
+  }
+
+  async confirmDeleteEvent(): Promise<void> {
+    const event = this.pendingDeleteEvent();
+    if (!event || this.deletingEvent()) {
+      return;
+    }
+
+    this.deletingEvent.set(true);
+    this.deleteError.set(null);
+    try {
+      await this.calendarService.deleteEvent(event);
+      this.pendingDeleteEvent.set(null);
+      await this.refresh(true);
+    } catch (error) {
+      this.deleteError.set(error instanceof Error ? error.message : 'No se pudo eliminar el evento.');
+    } finally {
+      this.deletingEvent.set(false);
+    }
   }
 
   private buildEventMetaLines(event: CalendarEvent, when: string): string[] {

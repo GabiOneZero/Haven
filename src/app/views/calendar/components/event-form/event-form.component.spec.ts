@@ -4,10 +4,12 @@ import { provideRouter, Router } from '@angular/router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CalendarError, CalendarService, type CalendarEvent } from '../../../../shared/services/calendar.service';
+
 import { EventFormComponent } from './event-form.component';
 
 const calendarServiceMock = {
   createEvent: vi.fn(),
+  updateEvent: vi.fn(),
 };
 
 describe('EventFormComponent', () => {
@@ -17,6 +19,7 @@ describe('EventFormComponent', () => {
 
   beforeEach(async () => {
     calendarServiceMock.createEvent.mockReset();
+    calendarServiceMock.updateEvent.mockReset();
 
     await TestBed.configureTestingModule({
       imports: [EventFormComponent],
@@ -81,6 +84,57 @@ describe('EventFormComponent', () => {
     });
     expect(component.error()).toBeNull();
     expect(component.submitting()).toBe(false);
+  });
+
+  it('prefills an existing event and submits changes through the update operation', async () => {
+    const event: CalendarEvent = {
+      id: 'event-1',
+      calendarId: 'primary',
+      eventId: 'event-1',
+      title: 'Cine',
+      source: 'personal',
+      start: new Date(2026, 10, 27, 10),
+      end: new Date(2026, 10, 27, 11),
+      allDay: false,
+      location: 'Cine Lumen',
+      description: 'Sesión de tarde',
+      eventLabel: { id: 'juntos', name: 'Juntos' },
+    };
+    window.history.replaceState({ event }, '', window.location.href);
+    const editFixture = TestBed.createComponent(EventFormComponent);
+    const editComponent = editFixture.componentInstance;
+    editFixture.detectChanges();
+    const navigate = vi.spyOn(router, 'navigate').mockResolvedValue(true);
+    calendarServiceMock.updateEvent.mockResolvedValueOnce(undefined);
+
+    expect(editComponent.pageTitle).toBe('Editar evento');
+    expect(editComponent.form.getRawValue()).toMatchObject({
+      title: 'Cine',
+      date: '2026-11-27',
+      startTime: '10:00',
+      endTime: '11:00',
+      location: 'Cine Lumen',
+      description: 'Sesión de tarde',
+      category: 'juntos',
+      calendar: 'personal',
+    });
+
+    editComponent.form.controls.title.setValue('Cine y cena');
+    editComponent.onSubmit();
+
+    await vi.waitFor(() =>
+      expect(navigate).toHaveBeenCalledWith(['/tabs/calendar'], {
+        queryParams: { focusDate: '2026-11-27' },
+      }),
+    );
+    expect(calendarServiceMock.updateEvent).toHaveBeenCalledWith(
+      event,
+      expect.objectContaining({ title: 'Cine y cena', category: 'juntos' }),
+    );
+    expect(calendarServiceMock.createEvent).not.toHaveBeenCalled();
+
+    editFixture.destroy();
+    window.history.replaceState({}, '', window.location.href);
   });
 
   it('shows a CalendarError and preserves the form values', async () => {

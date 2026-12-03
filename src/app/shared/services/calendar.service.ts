@@ -1,6 +1,7 @@
 import { inject, Injectable } from '@angular/core';
 
 import { environment } from '../../../environments/environment';
+
 import { SupabaseService } from './supabase.service';
 
 export type CalendarSource = 'personal' | 'shared';
@@ -24,6 +25,7 @@ export interface CalendarEvent {
   eventLabelId?: string;
   eventLabel?: CalendarEventLabel;
   location?: string;
+  description?: string;
   recurringEventId?: string;
   etag?: string;
 }
@@ -55,6 +57,7 @@ export type CalendarErrorCode =
   | 'shared_calendar_missing'
   | 'shared_permission_denied'
   | 'invalid_input'
+  | 'event_not_found'
   | 'google_failure'
   | 'unknown';
 
@@ -90,6 +93,7 @@ const KNOWN_CALENDAR_ERROR_CODES: readonly string[] = [
   'shared_calendar_missing',
   'shared_permission_denied',
   'invalid_input',
+  'event_not_found',
   'google_failure',
 ];
 
@@ -158,7 +162,7 @@ export class CalendarService {
       if (error instanceof Error) {
         throw error;
       }
-      throw new Error('No se pudo consultar Google Calendar.');
+      throw new Error('No se pudo consultar Google Calendar.', { cause: error });
     }
   }
 
@@ -254,6 +258,65 @@ export class CalendarService {
   }
 
   async createEvent(input: CreateCalendarEventInput): Promise<CalendarEvent> {
+    const request = this.buildEventRequest(input);
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.getFunctionsUrl()}/google-calendar-oauth/create-event`, {
+        method: 'POST',
+        headers: await this.getAuthHeaders(),
+        body: JSON.stringify(request),
+      });
+    } catch {
+      throw new CalendarError('unknown', 'No se pudo conectar con Haven para crear el evento.');
+    }
+
+    if (!response.ok) {
+      const errorBody = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
+      throw new CalendarError(
+        toCalendarErrorCode(errorBody?.code),
+        errorBody?.message ?? 'No se pudo crear el evento en Google Calendar.',
+      );
+    }
+
+    const body = (await response.json().catch(() => null)) as { event?: RawCalendarEventPayload } | null;
+    if (!body?.event) {
+      throw new CalendarError('unknown', 'No se pudo crear el evento en Google Calendar.');
+    }
+    this.invalidateCache();
+    return this.mapEventPayload(body.event);
+  }
+
+  async updateEvent(
+    event: Pick<CalendarEvent, 'eventId' | 'source'>,
+    input: Omit<CreateCalendarEventInput, 'calendar'>,
+  ): Promise<void> {
+    const request = this.buildEventRequest({ ...input, calendar: event.source });
+    await this.postEventMutation(
+      'update-event',
+      {
+        ...request,
+        eventId: event.eventId,
+        location: input.location?.trim() ?? '',
+        description: input.description?.trim() ?? '',
+      },
+      'No se pudo actualizar el evento en Google Calendar.',
+      'No se pudo conectar con Haven para actualizar el evento.',
+    );
+    this.invalidateCache();
+  }
+
+  async deleteEvent(event: Pick<CalendarEvent, 'eventId' | 'source'>): Promise<void> {
+    await this.postEventMutation(
+      'delete-event',
+      { calendar: event.source, eventId: event.eventId },
+      'No se pudo eliminar el evento de Google Calendar.',
+      'No se pudo conectar con Haven para eliminar el evento.',
+    );
+    this.invalidateCache();
+  }
+
+  private buildEventRequest(input: CreateCalendarEventInput): CreateEventRequest {
     const startTime = input.startTime?.trim() || undefined;
     if (!input.allDay && !startTime) {
       throw new CalendarError('invalid_input', 'Indica la hora de inicio del evento.');
@@ -290,31 +353,30 @@ export class CalendarService {
       request.category = input.category;
     }
     request.timeZone = this.deviceTimeZone();
+    return request;
+  }
 
+  private async postEventMutation(
+    action: 'update-event' | 'delete-event',
+    body: unknown,
+    fallbackMessage: string,
+    connectionErrorMessage: string,
+  ): Promise<void> {
     let response: Response;
     try {
-      response = await fetch(`${this.getFunctionsUrl()}/google-calendar-oauth/create-event`, {
+      response = await fetch(`${this.getFunctionsUrl()}/google-calendar-oauth/${action}`, {
         method: 'POST',
         headers: await this.getAuthHeaders(),
-        body: JSON.stringify(request),
+        body: JSON.stringify(body),
       });
     } catch {
-      throw new CalendarError('unknown', 'No se pudo conectar con Haven para crear el evento.');
+      throw new CalendarError('unknown', connectionErrorMessage);
     }
 
     if (!response.ok) {
       const errorBody = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
-      throw new CalendarError(
-        toCalendarErrorCode(errorBody?.code),
-        errorBody?.message ?? 'No se pudo crear el evento en Google Calendar.',
-      );
+      throw new CalendarError(toCalendarErrorCode(errorBody?.code), errorBody?.message ?? fallbackMessage);
     }
-
-    const body = (await response.json().catch(() => null)) as { event?: RawCalendarEventPayload } | null;
-    if (!body?.event) {
-      throw new CalendarError('unknown', 'No se pudo crear el evento en Google Calendar.');
-    }
-    return this.mapEventPayload(body.event);
   }
 
   private defaultEndTime(startTime: string): string {

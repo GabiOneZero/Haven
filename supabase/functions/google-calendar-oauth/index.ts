@@ -332,6 +332,42 @@ Deno.serve(async (request) => {
     global: { headers: { Authorization: `Bearer ${jwt}` } },
   });
 
+  async function getWritableCalendar(
+    calendar: unknown,
+  ): Promise<Response | { accessToken: string; targetCalendarId: string }> {
+    if (calendar !== 'personal' && calendar !== 'shared') {
+      return json({ code: 'invalid_input', message: 'El calendario de destino no es válido.' }, 400);
+    }
+
+    const tokenResult = await getValidAccessToken({ userClient, userId, tokenEncryptionKey, clientId, clientSecret });
+    if (!('accessToken' in tokenResult)) {
+      return tokenResult;
+    }
+
+    const writeScope = new Set([
+      'https://www.googleapis.com/auth/calendar.events',
+      'https://www.googleapis.com/auth/calendar',
+    ]);
+    if (!tokenResult.scopes.some((scope) => writeScope.has(scope))) {
+      return json(
+        {
+          code: 'scope_missing',
+          message: 'Vuelve a conectar Google Calendar para gestionar eventos.',
+        },
+        409,
+      );
+    }
+
+    if (calendar === 'personal') {
+      return { accessToken: tokenResult.accessToken, targetCalendarId: 'primary' };
+    }
+    const sharedCalendarId = Deno.env.get('GOOGLE_SHARED_CALENDAR_ID');
+    if (!sharedCalendarId) {
+      return json({ code: 'shared_calendar_missing', message: 'Falta configurar el calendario compartido.' }, 503);
+    }
+    return { accessToken: tokenResult.accessToken, targetCalendarId: sharedCalendarId };
+  }
+
   if (action === 'status') {
     const { data: connection, error: statusError } = await userClient.rpc('google_calendar_status', {
       p_user_id: userId,
@@ -528,6 +564,7 @@ Deno.serve(async (request) => {
             start?: { date?: string; dateTime?: string; timeZone?: string };
             end?: { date?: string; dateTime?: string; timeZone?: string };
             location?: string;
+            description?: string;
             recurringEventId?: string;
             etag?: string;
           }>;
@@ -546,6 +583,7 @@ Deno.serve(async (request) => {
             end: event.end?.dateTime ?? event.end?.date ?? timeMin.toISOString(),
             allDay: Boolean(event.start?.date),
             location: event.location,
+            description: event.description,
             recurringEventId: event.recurringEventId,
             etag: event.etag,
           })),
@@ -643,36 +681,11 @@ Deno.serve(async (request) => {
       endDateTime = `${date}T${endTime}`;
     }
 
-    const tokenResult = await getValidAccessToken({ userClient, userId, tokenEncryptionKey, clientId, clientSecret });
-    if (!('accessToken' in tokenResult)) {
-      return tokenResult;
+    const writeContext = await getWritableCalendar(calendar);
+    if (!('accessToken' in writeContext)) {
+      return writeContext;
     }
-    const accessToken = tokenResult.accessToken;
-
-    const writeScope = new Set([
-      'https://www.googleapis.com/auth/calendar.events',
-      'https://www.googleapis.com/auth/calendar',
-    ]);
-    if (!tokenResult.scopes.some((scope) => writeScope.has(scope))) {
-      return json(
-        {
-          code: 'scope_missing',
-          message: 'Vuelve a conectar Google Calendar para habilitar la creación de eventos.',
-        },
-        409,
-      );
-    }
-
-    let targetCalendarId: string;
-    if (calendar === 'shared') {
-      const sharedCalendarId = Deno.env.get('GOOGLE_SHARED_CALENDAR_ID');
-      if (!sharedCalendarId) {
-        return json({ code: 'shared_calendar_missing', message: 'Falta configurar el calendario compartido.' }, 503);
-      }
-      targetCalendarId = sharedCalendarId;
-    } else {
-      targetCalendarId = 'primary';
-    }
+    const { accessToken, targetCalendarId } = writeContext;
 
     let eventLabelId: string | undefined;
     let eventLabel: EventLabel | undefined;
@@ -788,6 +801,163 @@ Deno.serve(async (request) => {
       },
       201,
     );
+  }
+
+  if (action === 'update-event') {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      rawBody = null;
+    }
+
+    if (!isPlainObject(rawBody)) {
+      return json({ code: 'invalid_input', message: 'Los datos del evento no son válidos.' }, 400);
+    }
+    const body = rawBody;
+    const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : '';
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!eventId || !title) {
+      return json({ code: 'invalid_input', message: 'Indica un evento y un título válidos.' }, 400);
+    }
+
+    const date = body.date;
+    if (!isCivilDate(date)) {
+      return json({ code: 'invalid_input', message: 'La fecha del evento no es válida.' }, 400);
+    }
+    if (typeof body.allDay !== 'boolean') {
+      return json({ code: 'invalid_input', message: 'El campo allDay debe ser booleano.' }, 400);
+    }
+    const allDay = body.allDay;
+    const startTime = cleanTime(body.startTime);
+    const endTime = cleanTime(body.endTime);
+    if (startTime === null || endTime === null) {
+      return json({ code: 'invalid_input', message: 'La hora del evento no es válida.' }, 400);
+    }
+    if (allDay && (startTime !== undefined || endTime !== undefined)) {
+      return json({ code: 'invalid_input', message: 'Los eventos de todo el día no deben incluir horas.' }, 400);
+    }
+
+    let startDateTime: string;
+    let endDateTime: string;
+    if (allDay) {
+      startDateTime = date;
+      endDateTime = civilDatePlusDays(date, 1);
+    } else {
+      if (!startTime || !endTime || timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+        return json({ code: 'invalid_input', message: 'Revisa las horas del evento.' }, 400);
+      }
+      startDateTime = `${date}T${startTime}`;
+      endDateTime = `${date}T${endTime}`;
+    }
+
+    const writeContext = await getWritableCalendar(body.calendar);
+    if (!('accessToken' in writeContext)) {
+      return writeContext;
+    }
+    const { accessToken, targetCalendarId } = writeContext;
+    const timeZone = typeof body.timeZone === 'string' && body.timeZone.trim() ? body.timeZone.trim() : undefined;
+    const eventBody: Record<string, unknown> = {
+      summary: title,
+      start: allDay ? { date: startDateTime } : { dateTime: startDateTime, ...(timeZone ? { timeZone } : {}) },
+      end: allDay ? { date: endDateTime } : { dateTime: endDateTime, ...(timeZone ? { timeZone } : {}) },
+      location: typeof body.location === 'string' ? body.location.trim() : '',
+      description: typeof body.description === 'string' ? body.description.trim() : '',
+    };
+
+    if (typeof body.category === 'string' && body.category.trim()) {
+      const wantedLabel = body.category.trim().toLowerCase();
+      let labels: EventLabel[];
+      try {
+        labels = await fetchEventLabels(accessToken, targetCalendarId);
+      } catch {
+        return json({ code: 'google_failure', message: 'No se pudo consultar la categoría del evento.' }, 502);
+      }
+      const matchedLabel = labels.find((label) => (label.name ?? '').trim().toLowerCase() === wantedLabel);
+      if (matchedLabel) {
+        eventBody['eventLabelId'] = matchedLabel.id;
+      }
+    }
+
+    let updateResponse: Response;
+    try {
+      updateResponse = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events/${encodeURIComponent(eventId)}`,
+        {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(eventBody),
+        },
+      );
+    } catch {
+      return json({ code: 'google_failure', message: 'No se pudo conectar con Google. Inténtalo de nuevo.' }, 502);
+    }
+
+    if (updateResponse.status === 403) {
+      return json(
+        {
+          code: 'shared_permission_denied',
+          message: 'Tu cuenta Google no tiene permisos de escritura en el calendario.',
+        },
+        403,
+      );
+    }
+    if (updateResponse.status === 404) {
+      return json({ code: 'event_not_found', message: 'El evento ya no existe en Google Calendar.' }, 404);
+    }
+    if (!updateResponse.ok) {
+      return json({ code: 'google_failure', message: 'No se pudo actualizar el evento en Google Calendar.' }, 502);
+    }
+    return json({ updated: true });
+  }
+
+  if (action === 'delete-event') {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      rawBody = null;
+    }
+
+    if (!isPlainObject(rawBody)) {
+      return json({ code: 'invalid_input', message: 'Los datos del evento no son válidos.' }, 400);
+    }
+    const eventId = typeof rawBody.eventId === 'string' ? rawBody.eventId.trim() : '';
+    if (!eventId) {
+      return json({ code: 'invalid_input', message: 'Indica un evento válido.' }, 400);
+    }
+
+    const writeContext = await getWritableCalendar(rawBody.calendar);
+    if (!('accessToken' in writeContext)) {
+      return writeContext;
+    }
+    const { accessToken, targetCalendarId } = writeContext;
+    let deleteResponse: Response;
+    try {
+      deleteResponse = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events/${encodeURIComponent(eventId)}`,
+        { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } },
+      );
+    } catch {
+      return json({ code: 'google_failure', message: 'No se pudo conectar con Google. Inténtalo de nuevo.' }, 502);
+    }
+
+    if (deleteResponse.status === 403) {
+      return json(
+        {
+          code: 'shared_permission_denied',
+          message: 'Tu cuenta Google no tiene permisos para eliminar eventos de este calendario.',
+        },
+        403,
+      );
+    }
+    if (deleteResponse.status === 404) {
+      return json({ code: 'event_not_found', message: 'El evento ya no existe en Google Calendar.' }, 404);
+    }
+    if (!deleteResponse.ok) {
+      return json({ code: 'google_failure', message: 'No se pudo eliminar el evento de Google Calendar.' }, 502);
+    }
+    return json({ deleted: true });
   }
 
   return json({ code: 'not_found', message: 'Acción no encontrada.' }, 404);

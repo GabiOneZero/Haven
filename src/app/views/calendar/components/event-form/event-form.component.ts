@@ -14,6 +14,7 @@ import {
   CalendarError,
   CalendarService,
   type CreateCalendarEventInput,
+  type CalendarEvent,
   type EventCategory,
 } from '../../../../shared/services/calendar.service';
 
@@ -45,6 +46,19 @@ function timesOrderValidator(group: AbstractControl): ValidationErrors | null {
   return timeToMinutes(end) > timeToMinutes(start) ? null : { endAfterStart: true };
 }
 
+function isCalendarEvent(value: unknown): value is CalendarEvent {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const event = value as Partial<CalendarEvent>;
+  return (
+    typeof event.eventId === 'string' &&
+    (event.source === 'personal' || event.source === 'shared') &&
+    event.start instanceof Date &&
+    event.end instanceof Date
+  );
+}
+
 @Component({
   selector: 'app-event-form',
   standalone: true,
@@ -56,6 +70,7 @@ export class EventFormComponent {
   private readonly router = inject(Router);
   private readonly calendarService = inject(CalendarService);
   private readonly formBuilder = inject(FormBuilder);
+  private readonly eventToEdit = this.readEventFromNavigationState();
 
   readonly submitting = signal(false);
   readonly error = signal<CalendarError | null>(null);
@@ -86,6 +101,18 @@ export class EventFormComponent {
         this.form.controls.endTime.enable({ emitEvent: false });
       }
     });
+
+    if (this.eventToEdit) {
+      this.populateForm(this.eventToEdit);
+    }
+  }
+
+  get isEditing(): boolean {
+    return this.eventToEdit !== null;
+  }
+
+  get pageTitle(): string {
+    return this.isEditing ? 'Editar evento' : 'Nuevo evento';
   }
 
   goBack(): void {
@@ -122,8 +149,7 @@ export class EventFormComponent {
     const date = value.date ?? '';
     const startTime = value.startTime ?? '';
     const category = value.category ?? '';
-    const input: CreateCalendarEventInput = {
-      calendar: value.calendar === 'shared' ? 'shared' : 'personal',
+    const details: Omit<CreateCalendarEventInput, 'calendar'> = {
       title: title.trim(),
       date,
       allDay: value.allDay === true,
@@ -131,26 +157,71 @@ export class EventFormComponent {
       description: value.description?.trim() || undefined,
       category: isEventCategory(category) ? category : undefined,
     };
-    if (!input.allDay) {
-      input.startTime = startTime.trim();
-      input.endTime = value.endTime?.trim() || undefined;
+    if (!details.allDay) {
+      details.startTime = startTime.trim();
+      details.endTime = value.endTime?.trim() || undefined;
     }
 
+    const input: CreateCalendarEventInput = {
+      calendar: this.eventToEdit?.source ?? (value.calendar === 'shared' ? 'shared' : 'personal'),
+      ...details,
+    };
     this.submitting.set(true);
-    this.calendarService
-      .createEvent(input)
-      .then(() => this.goToCreatedEvent(input.date))
+    const saveRequest = this.eventToEdit
+      ? this.calendarService.updateEvent(this.eventToEdit, details)
+      : this.calendarService.createEvent(input);
+    saveRequest
+      .then(() => this.goToSavedEvent(details.date))
       .catch((error: unknown) => {
         this.error.set(
           error instanceof CalendarError
             ? error
-            : new CalendarError('unknown', 'No se pudo crear el evento. Inténtalo de nuevo.'),
+            : new CalendarError('unknown', 'No se pudo guardar el evento. Inténtalo de nuevo.'),
         );
       })
       .finally(() => this.submitting.set(false));
   }
 
-  private goToCreatedEvent(date: string): void {
+  private readEventFromNavigationState(): CalendarEvent | null {
+    const navigationEvent = this.router.getCurrentNavigation()?.extras.state?.['event'];
+    const historyState: unknown = typeof window === 'undefined' ? undefined : window.history.state;
+    const historyStateEvent =
+      historyState && typeof historyState === 'object' ? (historyState as Record<string, unknown>)['event'] : undefined;
+    const event = navigationEvent ?? historyStateEvent;
+    return isCalendarEvent(event) ? event : null;
+  }
+
+  private populateForm(event: CalendarEvent): void {
+    this.form.patchValue({
+      title: event.title,
+      date: this.toDateInputValue(event.start),
+      startTime: event.allDay ? '' : this.toTimeInputValue(event.start),
+      endTime: event.allDay ? '' : this.toTimeInputValue(event.end),
+      allDay: event.allDay,
+      calendar: event.source,
+      location: event.location ?? '',
+      description: event.description ?? '',
+      category: isEventCategory(event.eventLabel?.name?.trim().toLowerCase() ?? '')
+        ? (event.eventLabel?.name?.trim().toLowerCase() ?? '')
+        : '',
+    });
+    this.form.controls.calendar.disable({ emitEvent: false });
+  }
+
+  private toDateInputValue(date: Date): string {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+
+  private toTimeInputValue(date: Date): string {
+    const hours = String(date.getHours()).padStart(2, '0');
+    const minutes = String(date.getMinutes()).padStart(2, '0');
+    return `${hours}:${minutes}`;
+  }
+
+  private goToSavedEvent(date: string): void {
     void this.router.navigate(['/tabs/calendar'], { queryParams: { focusDate: date } });
   }
 }
