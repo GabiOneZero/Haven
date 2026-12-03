@@ -1,5 +1,6 @@
 <span
-  class="inline-flex w-fit items-center justify-center rounded-lg px-2.5 py-1 text-xs font-semibold leading-4"
+  class="inline-flex w-fit items-center justify-center rounded-lg font-semibold leading-4"
+  [ngClass]="compact ? 'px-2 py-0.5 text-[0.7rem]' : 'px-2.5 py-1 text-xs'"
   [style.background-color]="backgroundColor"
   [style.color]="textColor"
 >
