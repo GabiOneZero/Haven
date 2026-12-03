@@ -70,6 +70,115 @@ async function decrypt(secret: string, value: string): Promise<string> {
   return new TextDecoder().decode(decrypted);
 }
 
+type EventLabel = { id: string; name?: string; backgroundColor?: string };
+
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const CIVIL_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isCivilDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !CIVIL_DATE_PATTERN.test(value)) {
+    return false;
+  }
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
+}
+
+function cleanTime(value: unknown): string | null | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return typeof value === 'string' && TIME_OF_DAY_PATTERN.test(value) ? value : null;
+}
+
+function timeToMinutes(value: string): number {
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+function civilDatePlusDays(date: string, days: number): string {
+  const parsed = new Date(`${date}T00:00:00Z`);
+  parsed.setUTCDate(parsed.getUTCDate() + days);
+  return parsed.toISOString().slice(0, 10);
+}
+
+async function fetchEventLabels(accessToken: string, calendarId: string): Promise<EventLabel[]> {
+  const calendarUrl = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}`);
+  const calendarResponse = await fetch(calendarUrl, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!calendarResponse.ok) {
+    throw new Error(`Google Calendar respondió ${calendarResponse.status} al consultar las etiquetas.`);
+  }
+
+  const calendar = (await calendarResponse.json()) as { labelProperties?: { eventLabels?: EventLabel[] } };
+  return calendar.labelProperties?.eventLabels ?? [];
+}
+
+async function getValidAccessToken(params: {
+  userClient: ReturnType<typeof createClient>;
+  userId: string;
+  tokenEncryptionKey: string;
+  clientId: string;
+  clientSecret: string;
+}): Promise<Response | { accessToken: string; scopes: string[] }> {
+  const { userClient, userId, tokenEncryptionKey, clientId, clientSecret } = params;
+
+  const { data: connectionRows, error: connectionError } = await userClient.rpc('get_google_calendar_connection', {
+    p_user_id: userId,
+  });
+  const connection = connectionRows?.[0];
+
+  if (connectionError || !connection || connection.revoked_at) {
+    return json({ code: 'not_connected', message: 'Google Calendar no está conectado.' }, 409);
+  }
+
+  if (!connection.refresh_token_encrypted) {
+    return json({ code: 'authorization_revoked', message: 'Google Calendar debe volver a autorizarse.' }, 409);
+  }
+
+  let accessToken = connection.access_token_encrypted
+    ? await decrypt(tokenEncryptionKey, connection.access_token_encrypted)
+    : '';
+  const expiresAt = connection.access_token_expires_at ? new Date(connection.access_token_expires_at).getTime() : 0;
+
+  if (!accessToken || expiresAt <= Date.now() + 60_000) {
+    const refreshToken = await decrypt(tokenEncryptionKey, connection.refresh_token_encrypted);
+    let refreshResponse: Response;
+    try {
+      refreshResponse = await fetch('https://oauth2.googleapis.com/token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+          grant_type: 'refresh_token',
+        }),
+      });
+    } catch {
+      return json({ code: 'google_failure', message: 'No se pudo conectar con Google para renovar la sesión.' }, 502);
+    }
+
+    if (!refreshResponse.ok) {
+      return json({ code: 'authorization_revoked', message: 'Google rechazó la renovación.' }, 409);
+    }
+
+    const refreshed = (await refreshResponse.json()) as { access_token: string; expires_in: number };
+    accessToken = refreshed.access_token;
+    await userClient.rpc('update_google_calendar_access', {
+      p_user_id: userId,
+      p_access_token_encrypted: await encrypt(tokenEncryptionKey, accessToken),
+      p_access_token_expires_at: new Date(Date.now() + refreshed.expires_in * 1000).toISOString(),
+    });
+  }
+
+  return { accessToken, scopes: connection.scopes ?? [] };
+}
+
 Deno.serve(async (request) => {
   if (request.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -371,49 +480,11 @@ Deno.serve(async (request) => {
       return json({ code: 'invalid_limit', message: 'El límite de eventos no es válido.' }, 400);
     }
 
-    const { data: connectionRows, error: connectionError } = await userClient.rpc('get_google_calendar_connection', {
-      p_user_id: userId,
-    });
-    const connection = connectionRows?.[0];
-
-    if (connectionError || !connection || connection.revoked_at) {
-      return json({ code: 'not_connected', message: 'Google Calendar no está conectado.' }, 409);
+    const tokenResult = await getValidAccessToken({ userClient, userId, tokenEncryptionKey, clientId, clientSecret });
+    if (!('accessToken' in tokenResult)) {
+      return tokenResult;
     }
-
-    if (!connection.refresh_token_encrypted) {
-      return json({ code: 'authorization_revoked', message: 'Google Calendar debe volver a autorizarse.' }, 409);
-    }
-
-    let accessToken = connection.access_token_encrypted
-      ? await decrypt(tokenEncryptionKey, connection.access_token_encrypted)
-      : '';
-    const expiresAt = connection.access_token_expires_at ? new Date(connection.access_token_expires_at).getTime() : 0;
-
-    if (!accessToken || expiresAt <= Date.now() + 60_000) {
-      const refreshToken = await decrypt(tokenEncryptionKey, connection.refresh_token_encrypted);
-      const refreshResponse = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          refresh_token: refreshToken,
-          grant_type: 'refresh_token',
-        }),
-      });
-
-      if (!refreshResponse.ok) {
-        return json({ code: 'authorization_revoked', message: 'Google rechazó la renovación.' }, 409);
-      }
-
-      const refreshed = (await refreshResponse.json()) as { access_token: string; expires_in: number };
-      accessToken = refreshed.access_token;
-      await userClient.rpc('update_google_calendar_access', {
-        p_user_id: userId,
-        p_access_token_encrypted: await encrypt(tokenEncryptionKey, accessToken),
-        p_access_token_expires_at: new Date(Date.now() + refreshed.expires_in * 1000).toISOString(),
-      });
-    }
+    const accessToken = tokenResult.accessToken;
 
     const sharedCalendarId = Deno.env.get('GOOGLE_SHARED_CALENDAR_ID');
     if (!sharedCalendarId) {
@@ -424,20 +495,8 @@ Deno.serve(async (request) => {
       const events: unknown[] = [];
       let pageToken: string | undefined;
 
-      const calendarUrl = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}`);
-      const calendarResponse = await fetch(calendarUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      });
-      if (!calendarResponse.ok) {
-        throw new Error(source);
-      }
-
-      const calendar = (await calendarResponse.json()) as {
-        labelProperties?: {
-          eventLabels?: Array<{ id: string; name?: string; backgroundColor?: string }>;
-        };
-      };
-      const labelsById = new Map((calendar.labelProperties?.eventLabels ?? []).map((label) => [label.id, label]));
+      const labels = await fetchEventLabels(accessToken, calendarId);
+      const labelsById = new Map(labels.map((label) => [label.id, label]));
 
       do {
         const apiUrl = new URL(
@@ -517,6 +576,218 @@ Deno.serve(async (request) => {
       failedSources,
       stale: false,
     });
+  }
+
+  if (action === 'create-event') {
+    let rawBody: unknown;
+    try {
+      rawBody = await request.json();
+    } catch {
+      rawBody = null;
+    }
+
+    if (!isPlainObject(rawBody)) {
+      return json({ code: 'invalid_input', message: 'Los datos del evento no son válidos.' }, 400);
+    }
+    const body = rawBody;
+
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title) {
+      return json({ code: 'invalid_input', message: 'El título del evento no puede estar vacío.' }, 400);
+    }
+
+    const calendar = body.calendar;
+    if (calendar !== 'personal' && calendar !== 'shared') {
+      return json({ code: 'invalid_input', message: 'El calendario de destino no es válido.' }, 400);
+    }
+
+    const date = body.date;
+    if (!isCivilDate(date)) {
+      return json({ code: 'invalid_input', message: 'La fecha del evento no es válida.' }, 400);
+    }
+
+    if (typeof body.allDay !== 'boolean') {
+      return json({ code: 'invalid_input', message: 'El campo allDay debe ser booleano.' }, 400);
+    }
+    const allDay = body.allDay;
+
+    const startTime = cleanTime(body.startTime);
+    if (startTime === null) {
+      return json({ code: 'invalid_input', message: 'La hora de inicio no es válida.' }, 400);
+    }
+    const endTime = cleanTime(body.endTime);
+    if (endTime === null) {
+      return json({ code: 'invalid_input', message: 'La hora de fin no es válida.' }, 400);
+    }
+
+    if (allDay && (startTime !== undefined || endTime !== undefined)) {
+      return json({ code: 'invalid_input', message: 'Los eventos de todo el día no deben incluir horas.' }, 400);
+    }
+
+    let startDateTime: string;
+    let endDateTime: string;
+    if (allDay) {
+      startDateTime = date;
+      endDateTime = civilDatePlusDays(date, 1);
+    } else {
+      if (!startTime) {
+        return json({ code: 'invalid_input', message: 'Indica la hora de inicio del evento.' }, 400);
+      }
+      if (!endTime) {
+        return json({ code: 'invalid_input', message: 'Indica la hora de fin del evento.' }, 400);
+      }
+      if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+        return json({ code: 'invalid_input', message: 'La hora de fin debe ser posterior a la de inicio.' }, 400);
+      }
+      startDateTime = `${date}T${startTime}`;
+      endDateTime = `${date}T${endTime}`;
+    }
+
+    const tokenResult = await getValidAccessToken({ userClient, userId, tokenEncryptionKey, clientId, clientSecret });
+    if (!('accessToken' in tokenResult)) {
+      return tokenResult;
+    }
+    const accessToken = tokenResult.accessToken;
+
+    const writeScope = new Set([
+      'https://www.googleapis.com/auth/calendar.events',
+      'https://www.googleapis.com/auth/calendar',
+    ]);
+    if (!tokenResult.scopes.some((scope) => writeScope.has(scope))) {
+      return json(
+        {
+          code: 'scope_missing',
+          message: 'Vuelve a conectar Google Calendar para habilitar la creación de eventos.',
+        },
+        409,
+      );
+    }
+
+    let targetCalendarId: string;
+    if (calendar === 'shared') {
+      const sharedCalendarId = Deno.env.get('GOOGLE_SHARED_CALENDAR_ID');
+      if (!sharedCalendarId) {
+        return json({ code: 'shared_calendar_missing', message: 'Falta configurar el calendario compartido.' }, 503);
+      }
+      targetCalendarId = sharedCalendarId;
+    } else {
+      targetCalendarId = 'primary';
+    }
+
+    let eventLabelId: string | undefined;
+    let eventLabel: EventLabel | undefined;
+    if (typeof body.category === 'string' && body.category.trim()) {
+      const wantedLabel = body.category.trim().toLowerCase();
+      let labels: EventLabel[] = [];
+      try {
+        labels = await fetchEventLabels(accessToken, targetCalendarId);
+      } catch (error) {
+        console.warn(
+          'No se pudieron consultar las etiquetas de Google Calendar; se creará el evento sin etiqueta.',
+          error instanceof Error ? error.message : error,
+        );
+        labels = [];
+      }
+      const matchedLabel = labels.find((label) => (label.name ?? '').trim().toLowerCase() === wantedLabel);
+      if (matchedLabel) {
+        eventLabelId = matchedLabel.id;
+        eventLabel = matchedLabel;
+      }
+    }
+
+    const timeZone = typeof body.timeZone === 'string' && body.timeZone.trim() ? body.timeZone.trim() : undefined;
+    const location = typeof body.location === 'string' ? body.location.trim() : undefined;
+    const description = typeof body.description === 'string' ? body.description.trim() : undefined;
+
+    const eventBody: Record<string, unknown> = {
+      summary: title,
+      start: allDay ? { date: startDateTime } : { dateTime: startDateTime, ...(timeZone ? { timeZone } : {}) },
+      end: allDay ? { date: endDateTime } : { dateTime: endDateTime, ...(timeZone ? { timeZone } : {}) },
+      ...(location ? { location } : {}),
+      ...(description ? { description } : {}),
+      ...(eventLabelId ? { eventLabelId } : {}),
+    };
+
+    let insertResponse: Response;
+    try {
+      insertResponse = await fetch(
+        `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(targetCalendarId)}/events`,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(eventBody),
+        },
+      );
+    } catch {
+      return json({ code: 'google_failure', message: 'No se pudo conectar con Google. Inténtalo de nuevo.' }, 502);
+    }
+
+    if (insertResponse.status === 403) {
+      return json(
+        {
+          code: 'shared_permission_denied',
+          message: 'Tu cuenta Google no tiene permisos de escritura en el calendario.',
+        },
+        403,
+      );
+    }
+    if (insertResponse.status === 400) {
+      return json({ code: 'invalid_input', message: 'Los datos del evento no son válidos.' }, 400);
+    }
+    if (!insertResponse.ok) {
+      return json(
+        { code: 'google_failure', message: 'No se pudo procesar el evento en Google. Inténtalo de nuevo.' },
+        502,
+      );
+    }
+
+    const created = (await insertResponse.json().catch(() => null)) as {
+      id?: string;
+      etag?: string;
+      summary?: string;
+      location?: string;
+      eventLabelId?: string;
+      start?: { date?: string; dateTime?: string };
+      end?: { date?: string; dateTime?: string };
+    } | null;
+    if (!created?.id) {
+      return json(
+        { code: 'google_failure', message: 'No se pudo procesar el evento en Google. Inténtalo de nuevo.' },
+        502,
+      );
+    }
+
+    const canonicalStart = created.start?.dateTime ?? created.start?.date ?? startDateTime;
+    const canonicalEnd = created.end?.dateTime ?? created.end?.date ?? endDateTime;
+    const canonicalAllDay = created.start?.date ? true : allDay;
+    const canonicalTitle = created.summary?.trim() || title;
+    const canonicalLocation = created.location?.trim() || location;
+    const resolvedEventLabelId = created.eventLabelId ?? eventLabelId;
+    const resolvedEventLabel = resolvedEventLabelId === eventLabelId ? eventLabel : undefined;
+
+    return json(
+      {
+        event: {
+          id: created.id,
+          calendarId: targetCalendarId,
+          eventId: created.id,
+          title: canonicalTitle,
+          source: calendar,
+          start: canonicalStart,
+          end: canonicalEnd,
+          allDay: canonicalAllDay,
+          ...(resolvedEventLabelId
+            ? {
+                eventLabelId: resolvedEventLabelId,
+                ...(resolvedEventLabel ? { eventLabel: resolvedEventLabel } : {}),
+              }
+            : {}),
+          ...(canonicalLocation ? { location: canonicalLocation } : {}),
+          etag: created.etag,
+        },
+      },
+      201,
+    );
   }
 
   return json({ code: 'not_found', message: 'Acción no encontrada.' }, 404);

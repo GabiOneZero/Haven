@@ -1,14 +1,19 @@
 import type { ComponentFixture } from '@angular/core/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { expect, it, vi } from 'vitest';
 
-import { CalendarService, type CalendarEvent, type CalendarSource } from '../../../shared/services/calendar.service';
+import {
+  CalendarService,
+  type CalendarConnectionStatus,
+  type CalendarEvent,
+  type CalendarSource,
+} from '../../../shared/services/calendar.service';
 import { MoodService } from '../../../shared/services/mood.service';
 import { CalendarPage } from './calendar.page';
 
 const calendarServiceMock = {
-  getConnectionStatus: vi.fn(async () => ({ kind: 'connected' as const, events: [] })),
+  getConnectionStatus: vi.fn(async (): Promise<CalendarConnectionStatus> => ({ kind: 'connected', events: [] })),
   getEvents: vi.fn(
     async (
       _timeMin: Date,
@@ -19,6 +24,7 @@ const calendarServiceMock = {
       failedSources: [],
     }),
   ),
+  invalidateCache: vi.fn(),
 };
 
 describe('CalendarPage', () => {
@@ -28,6 +34,7 @@ describe('CalendarPage', () => {
   beforeEach(async () => {
     calendarServiceMock.getConnectionStatus.mockReset().mockResolvedValue({ kind: 'connected', events: [] });
     calendarServiceMock.getEvents.mockReset().mockResolvedValue({ events: [], failedSources: [] });
+    calendarServiceMock.invalidateCache.mockReset();
 
     await TestBed.configureTestingModule({
       imports: [CalendarPage],
@@ -143,6 +150,60 @@ describe('CalendarPage', () => {
     expect(component.getEventTagStyles(shared).badgeText).toBe('#FFFFFF');
     expect(component.getEventTagLabel(personal)).toBe('Aldara');
     expect(component.getEventTagStyles(personal).badgeBg).toBe('var(--haven-event-badge-purple-bg)');
+  });
+
+  it('reloads events when navigating to another month', async () => {
+    calendarServiceMock.getEvents.mockClear();
+    const currentMonth = component.month();
+    const nextMonth = new Date(currentMonth.getFullYear(), currentMonth.getMonth() + 1, 1);
+    const nextGridStart = new Date(nextMonth);
+    nextGridStart.setDate(nextMonth.getDate() - ((nextMonth.getDay() + 6) % 7));
+
+    component.nextMonth();
+
+    await vi.waitFor(() => expect(calendarServiceMock.getEvents).toHaveBeenCalled());
+    expect(calendarServiceMock.invalidateCache).toHaveBeenCalled();
+    expect(calendarServiceMock.getEvents.mock.calls.at(-1)?.[0]).toEqual(nextGridStart);
+  });
+
+  it('focuses the created event date and reloads that month', async () => {
+    const router = TestBed.inject(Router);
+    calendarServiceMock.getEvents.mockClear();
+
+    await router.navigate([], { queryParams: { focusDate: '2026-04-11' } });
+
+    expect(component.month().getFullYear()).toBe(2026);
+    expect(component.month().getMonth()).toBe(3);
+    expect(component.selectedDate().getDate()).toBe(11);
+    expect(component.activeView()).toBe('calendar');
+
+    await vi.waitFor(() => expect(calendarServiceMock.getEvents).toHaveBeenCalled());
+    expect(calendarServiceMock.invalidateCache).toHaveBeenCalled();
+    expect(calendarServiceMock.getEvents.mock.calls.at(-1)?.[0]).toEqual(new Date(2026, 2, 30));
+    await vi.waitFor(() => expect(router.url).not.toContain('focusDate'));
+  });
+
+  it('queues another load when a forced refresh arrives during an in-flight load', async () => {
+    const callsBeforeRefresh = calendarServiceMock.getConnectionStatus.mock.calls.length;
+    let resolveFirstLoad!: (status: { kind: 'connected'; events: CalendarEvent[] }) => void;
+    calendarServiceMock.getConnectionStatus.mockImplementationOnce(
+      () =>
+        new Promise<{ kind: 'connected'; events: CalendarEvent[] }>((resolve) => {
+          resolveFirstLoad = resolve;
+        }),
+    );
+
+    const firstLoad = component.refresh(false);
+    const forcedLoad = component.refresh(true);
+
+    expect(calendarServiceMock.invalidateCache).not.toHaveBeenCalled();
+
+    resolveFirstLoad({ kind: 'connected', events: [] });
+    await firstLoad;
+    await forcedLoad;
+
+    expect(calendarServiceMock.invalidateCache).toHaveBeenCalledOnce();
+    expect(calendarServiceMock.getConnectionStatus.mock.calls.length).toBe(callsBeforeRefresh + 2);
   });
 
   it('refreshes calendar data and completes the pull-to-refresh indicator', async () => {

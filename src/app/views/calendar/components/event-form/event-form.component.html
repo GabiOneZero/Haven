@@ -25,7 +25,7 @@
           </h1>
         </header>
 
-        <form id="event-form" class="space-y-3.5">
+        <form id="event-form" class="space-y-3.5" [formGroup]="form" novalidate (submit)="onSubmit()">
           <label class="relative block">
             <span class="sr-only">Nombre del evento</span>
             <svg
@@ -45,10 +45,10 @@
             <input
               type="text"
               name="title"
+              formControlName="title"
               autocomplete="off"
               placeholder="Nombre del evento"
               aria-label="Nombre del evento"
-              required
               class="min-h-11 w-full rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-4 text-sm text-[#f4f1e6] outline-none transition placeholder:text-[#aaa9a5] focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 sm:text-base"
             />
           </label>
@@ -73,8 +73,8 @@
               <input
                 type="date"
                 name="date"
+                formControlName="date"
                 aria-label="Fecha"
-                required
                 class="min-h-11 w-full rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-3.5 text-sm text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 sm:text-base"
               />
             </label>
@@ -100,8 +100,10 @@
                 <input
                   type="time"
                   name="startTime"
+                  formControlName="startTime"
+                  [disabled]="isAllDay()"
                   aria-label="Hora de inicio"
-                  class="min-h-11 w-full min-w-0 rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-2 text-xs text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 sm:text-sm"
+                  class="min-h-11 w-full min-w-0 rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-2 text-xs text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
                 />
               </label>
 
@@ -125,16 +127,25 @@
                 <input
                   type="time"
                   name="endTime"
+                  formControlName="endTime"
+                  [disabled]="isAllDay()"
                   aria-label="Hora de fin"
-                  class="min-h-11 w-full min-w-0 rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-2 text-xs text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 sm:text-sm"
+                  class="min-h-11 w-full min-w-0 rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-2 text-xs text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 disabled:cursor-not-allowed disabled:opacity-40 sm:text-sm"
                 />
               </label>
             </div>
+
+            @if (showTimesOrderError()) {
+              <p class="m-0 text-xs font-medium text-[#e8989a]">
+                La hora de fin debe ser posterior a la de inicio.
+              </p>
+            }
 
             <label class="flex min-h-8 cursor-pointer items-center gap-2.5 text-xs font-medium text-[#eeeae2] sm:text-sm">
               <input
                 type="checkbox"
                 name="allDay"
+                formControlName="allDay"
                 class="size-5 rounded border-2 border-[#f4f1e6] bg-transparent accent-[#adc5ab] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#bfd487]"
               />
               <span>Todo el día</span>
@@ -158,6 +169,7 @@
             </svg>
             <select
               name="calendar"
+              formControlName="calendar"
               aria-label="Seleccionar calendario"
               class="min-h-11 w-full rounded-xl border border-[#454847] bg-[#202222] pl-11 pr-9 text-sm text-[#f4f1e6] outline-none transition focus:border-[#bfd487] focus:ring-2 focus:ring-[#bfd487]/20 sm:text-base"
             >
@@ -201,6 +213,7 @@
             <input
               type="text"
               name="location"
+              formControlName="location"
               autocomplete="off"
               placeholder="Ubicación"
               aria-label="Ubicación"
@@ -226,6 +239,7 @@
             </svg>
             <textarea
               name="description"
+              formControlName="description"
               rows="3"
               placeholder="Descripción"
               aria-label="Descripción"
@@ -250,7 +264,7 @@
 
             <div class="flex flex-wrap gap-2">
               <label class="cursor-pointer">
-                <input type="radio" name="category" value="gabi" class="peer sr-only" />
+                <input type="radio" name="category" value="gabi" formControlName="category" class="peer sr-only" />
                 <span
                   class="inline-flex min-h-7.5 items-center justify-center rounded-full border border-transparent bg-[#f2a876] px-3.5 text-xs font-semibold text-[#29241f] transition hover:brightness-105 peer-checked:border-[#fff3e8] peer-checked:ring-2 peer-checked:ring-white/20 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#f2a876] sm:text-sm"
                 >
@@ -259,7 +273,7 @@
               </label>
 
               <label class="cursor-pointer">
-                <input type="radio" name="category" value="aldara" class="peer sr-only" />
+                <input type="radio" name="category" value="aldara" formControlName="category" class="peer sr-only" />
                 <span
                   class="inline-flex min-h-7.5 items-center justify-center rounded-full border border-transparent bg-[#b9a2e8] px-3.5 text-xs font-semibold text-[#292431] transition hover:brightness-105 peer-checked:border-[#f5eeff] peer-checked:ring-2 peer-checked:ring-white/20 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#b9a2e8] sm:text-sm"
                 >
@@ -268,7 +282,7 @@
               </label>
 
               <label class="cursor-pointer">
-                <input type="radio" name="category" value="juntos" class="peer sr-only" />
+                <input type="radio" name="category" value="juntos" formControlName="category" class="peer sr-only" />
                 <span
                   class="inline-flex min-h-7.5 items-center justify-center rounded-full border border-transparent bg-[#a8c3a9] px-3.5 text-xs font-semibold text-[#242a25] transition hover:brightness-105 peer-checked:border-[#eff8ef] peer-checked:ring-2 peer-checked:ring-white/20 peer-focus-visible:outline peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[#a8c3a9] sm:text-sm"
                 >
@@ -279,11 +293,32 @@
           </fieldset>
         </form>
 
+        @if (error()) {
+          <div
+            class="event-form__error my-3 rounded-xl border border-[#5a3535] bg-[#2a1d1d] p-3.5 text-sm text-[#f4c7c7]"
+            role="alert"
+            aria-live="polite"
+          >
+            <p class="m-0 leading-snug">{{ error()?.message }}</p>
+            @if (canReconnect) {
+              <button
+                type="button"
+                routerLink="/tabs/calendar"
+                class="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-[#bfd487]/40 bg-[#bfd487]/10 px-3 py-1.5 text-xs font-semibold text-[#bfd487] transition hover:bg-[#bfd487]/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#bfd487] sm:text-sm"
+              >
+                Volver al calendario para conectar
+              </button>
+            }
+          </div>
+        }
+
         <footer class="mt-7">
           <button
             type="submit"
             form="event-form"
-            class="inline-flex min-h-11 w-full items-center justify-center gap-2.5 rounded-xl! bg-(--haven-highlight) px-4 text-sm font-semibold text-[#202520] transition hover:brightness-105 focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-[#f4f1e6] active:scale-[0.99] sm:text-base"
+            [disabled]="submitting()"
+            [attr.aria-busy]="submitting() ? 'true' : null"
+            class="inline-flex min-h-11 w-full items-center justify-center gap-2.5 rounded-xl! bg-(--haven-highlight) px-4 text-sm font-semibold text-[#202520] transition hover:brightness-105 focus-visible:outline focus-visible:outline-offset-2 focus-visible:outline-[#f4f1e6] active:scale-[0.99] disabled:opacity-60 sm:text-base"
           >
             <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" class="size-5">
               <path
@@ -294,7 +329,7 @@
                 stroke-width="1.8"
               />
             </svg>
-            Guardar evento
+            {{ submitting() ? 'Guardando…' : 'Guardar evento' }}
           </button>
         </footer>
       </main>

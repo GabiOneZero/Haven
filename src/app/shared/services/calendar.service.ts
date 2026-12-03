@@ -34,6 +34,80 @@ export interface CalendarConnectionStatus {
   message?: string;
 }
 
+export type EventCategory = 'gabi' | 'aldara' | 'juntos';
+
+export interface CreateCalendarEventInput {
+  calendar: CalendarSource;
+  title: string;
+  date: string;
+  allDay: boolean;
+  startTime?: string;
+  endTime?: string;
+  location?: string;
+  description?: string;
+  category?: EventCategory;
+}
+
+export type CalendarErrorCode =
+  | 'not_connected'
+  | 'authorization_revoked'
+  | 'scope_missing'
+  | 'shared_calendar_missing'
+  | 'shared_permission_denied'
+  | 'invalid_input'
+  | 'google_failure'
+  | 'unknown';
+
+export class CalendarError extends Error {
+  readonly code: CalendarErrorCode;
+
+  constructor(code: CalendarErrorCode, message: string) {
+    super(message);
+    this.name = 'CalendarError';
+    this.code = code;
+  }
+}
+
+type RawCalendarEventPayload = Omit<CalendarEvent, 'start' | 'end'> & { start: string; end: string };
+
+interface CreateEventRequest {
+  calendar: CalendarSource;
+  title: string;
+  date: string;
+  allDay: boolean;
+  startTime?: string;
+  endTime?: string;
+  location?: string;
+  description?: string;
+  category?: EventCategory;
+  timeZone?: string;
+}
+
+const KNOWN_CALENDAR_ERROR_CODES: readonly string[] = [
+  'not_connected',
+  'authorization_revoked',
+  'scope_missing',
+  'shared_calendar_missing',
+  'shared_permission_denied',
+  'invalid_input',
+  'google_failure',
+];
+
+const TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+function timeToMinutes(value: string): number {
+  const [hours, minutes] = value.split(':').map(Number);
+  return hours * 60 + minutes;
+}
+
+function minutesToTime(total: number): string {
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function toCalendarErrorCode(value: string | undefined): CalendarErrorCode {
+  return KNOWN_CALENDAR_ERROR_CODES.includes(value ?? '') ? (value as CalendarErrorCode) : 'unknown';
+}
+
 @Injectable({ providedIn: 'root' })
 export class CalendarService {
   private readonly supabase = inject(SupabaseService);
@@ -170,16 +244,103 @@ export class CalendarService {
     }
 
     const body = (await response.json()) as {
-      events: Array<Omit<CalendarEvent, 'start' | 'end'> & { start: string; end: string }>;
+      events: RawCalendarEventPayload[];
       failedSources: CalendarSource[];
     };
     return {
-      events: body.events.map((event) => ({
-        ...event,
-        start: event.allDay ? this.parseCivilDate(event.start) : new Date(event.start),
-        end: event.allDay ? this.parseCivilDate(event.end) : new Date(event.end),
-      })),
+      events: body.events.map((event) => this.mapEventPayload(event)),
       failedSources: body.failedSources,
+    };
+  }
+
+  async createEvent(input: CreateCalendarEventInput): Promise<CalendarEvent> {
+    const startTime = input.startTime?.trim() || undefined;
+    if (!input.allDay && !startTime) {
+      throw new CalendarError('invalid_input', 'Indica la hora de inicio del evento.');
+    }
+    if (!input.allDay && startTime && !TIME_OF_DAY_PATTERN.test(startTime)) {
+      throw new CalendarError('invalid_input', 'La hora de inicio no es válida.');
+    }
+
+    const request: CreateEventRequest = {
+      calendar: input.calendar,
+      title: input.title,
+      date: input.date,
+      allDay: input.allDay,
+    };
+    if (!input.allDay && startTime) {
+      request.startTime = startTime;
+      const explicitEndTime = input.endTime?.trim() || undefined;
+      if (explicitEndTime && !TIME_OF_DAY_PATTERN.test(explicitEndTime)) {
+        throw new CalendarError('invalid_input', 'La hora de fin no es válida.');
+      }
+      const endTime = explicitEndTime || this.defaultEndTime(startTime);
+      if (timeToMinutes(endTime) <= timeToMinutes(startTime)) {
+        throw new CalendarError('invalid_input', 'La hora de fin debe ser posterior a la de inicio.');
+      }
+      request.endTime = endTime;
+    }
+    if (input.location?.trim()) {
+      request.location = input.location.trim();
+    }
+    if (input.description?.trim()) {
+      request.description = input.description.trim();
+    }
+    if (input.category) {
+      request.category = input.category;
+    }
+    request.timeZone = this.deviceTimeZone();
+
+    let response: Response;
+    try {
+      response = await fetch(`${this.getFunctionsUrl()}/google-calendar-oauth/create-event`, {
+        method: 'POST',
+        headers: await this.getAuthHeaders(),
+        body: JSON.stringify(request),
+      });
+    } catch {
+      throw new CalendarError('unknown', 'No se pudo conectar con Haven para crear el evento.');
+    }
+
+    if (!response.ok) {
+      const errorBody = (await response.json().catch(() => null)) as { code?: string; message?: string } | null;
+      throw new CalendarError(
+        toCalendarErrorCode(errorBody?.code),
+        errorBody?.message ?? 'No se pudo crear el evento en Google Calendar.',
+      );
+    }
+
+    const body = (await response.json().catch(() => null)) as { event?: RawCalendarEventPayload } | null;
+    if (!body?.event) {
+      throw new CalendarError('unknown', 'No se pudo crear el evento en Google Calendar.');
+    }
+    return this.mapEventPayload(body.event);
+  }
+
+  private defaultEndTime(startTime: string): string {
+    const total = timeToMinutes(startTime) + 60;
+    if (total >= 1440) {
+      throw new CalendarError(
+        'invalid_input',
+        'La duración predeterminada cruzaría la medianoche. Indica una hora de fin.',
+      );
+    }
+    return minutesToTime(total);
+  }
+
+  private deviceTimeZone(): string {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone;
+    } catch {
+      return 'UTC';
+    }
+  }
+
+  private mapEventPayload(payload: RawCalendarEventPayload): CalendarEvent {
+    return {
+      ...payload,
+      start: payload.allDay ? this.parseCivilDate(payload.start) : new Date(payload.start),
+      end: payload.allDay ? this.parseCivilDate(payload.end) : new Date(payload.end),
     };
   }
 

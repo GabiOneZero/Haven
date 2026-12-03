@@ -70,11 +70,17 @@ export class CalendarPage implements OnInit {
   readonly weekDays = ['L', 'M', 'X', 'J', 'V', 'S', 'D'];
 
   private refreshPromise: Promise<void> | null = null;
+  private pendingRefresh: Promise<void> | null = null;
+  private hasEnteredView = false;
   private readonly enterClass = 'calendar__enter';
 
   @HostListener('ionViewWillEnter')
   onViewWillEnter(): void {
     this.replayEnterAnimation();
+    if (this.hasEnteredView) {
+      void this.refresh(true);
+    }
+    this.hasEnteredView = true;
   }
 
   private replayEnterAnimation(): void {
@@ -94,6 +100,22 @@ export class CalendarPage implements OnInit {
       const view = params.get('view');
       if (view === 'calendar' || view === 'events') {
         this.activeView.set(view);
+      }
+
+      const focusDate = this.parseFocusDate(params.get('focusDate'));
+      if (focusDate) {
+        this.activeView.set('calendar');
+        this.month.set(this.startOfMonth(focusDate));
+        this.selectedDate.set(this.startOfDay(focusDate));
+        void this.refresh(true);
+        void this.router
+          .navigate([], {
+            relativeTo: this.route,
+            queryParams: { focusDate: null },
+            queryParamsHandling: 'merge',
+            replaceUrl: true,
+          })
+          .catch(() => undefined);
       }
 
       const result = params.get('googleCalendarOAuth');
@@ -199,13 +221,19 @@ export class CalendarPage implements OnInit {
 
   refresh(force = false): Promise<void> {
     if (this.refreshPromise) {
-      return this.refreshPromise;
+      if (!force) {
+        return this.refreshPromise;
+      }
+
+      this.pendingRefresh ??= this.refreshPromise.then(() => {
+        this.pendingRefresh = null;
+        return this.refresh(true);
+      });
+      return this.pendingRefresh;
     }
 
     if (force) {
-      if (typeof this.calendarService.invalidateCache === 'function') {
-        this.calendarService.invalidateCache();
-      }
+      this.calendarService.invalidateCache();
     }
 
     this.loading.set(true);
@@ -337,6 +365,7 @@ export class CalendarPage implements OnInit {
     const selected = this.selectedDate();
     const movedSelection = new Date(next.getFullYear(), next.getMonth(), Math.min(selected.getDate(), 28));
     this.selectedDate.set(this.startOfDay(movedSelection));
+    void this.refresh(true);
   }
 
   private startOfMonth(date: Date): Date {
@@ -353,6 +382,15 @@ export class CalendarPage implements OnInit {
     const gridStart = new Date(first);
     gridStart.setDate(first.getDate() - mondayOffset);
     return gridStart;
+  }
+
+  private parseFocusDate(value: string | null): Date | null {
+    if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      return null;
+    }
+    const [year, month, day] = value.split('-').map(Number);
+    const date = new Date(year, month - 1, day);
+    return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day ? date : null;
   }
 
   private toDateKey(date: Date): string {
