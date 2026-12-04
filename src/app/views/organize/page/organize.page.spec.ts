@@ -5,6 +5,8 @@ import { provideRouter } from '@angular/router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ListsService } from '../../../shared/services/lists.service';
+import type { WorkspaceListItem } from '../../../shared/services/lists.service';
+
 import { OrganizePage } from './organize.page';
 
 describe('OrganizePage', () => {
@@ -52,5 +54,32 @@ describe('OrganizePage', () => {
 
     expect(fixture.nativeElement.querySelector('app-skeleton-lists [aria-busy="true"]')).not.toBeNull();
     expect(fixture.nativeElement.querySelector('nav[aria-label="Colecciones"]')).toBeNull();
+  });
+
+  it('saves trimmed inline item edits and can cancel them', async () => {
+    const item: WorkspaceListItem = {
+      id: 'item-1',
+      workspaceId: 'workspace-1',
+      listId: 'list-1',
+      name: 'Leche',
+      completed: false,
+      sortOrder: 0,
+      deletedAt: null,
+    };
+    const listsService = TestBed.inject(ListsService);
+    component.startEditingItem(item);
+    await component.saveItemEdit();
+    expect(listsService.renameItem).not.toHaveBeenCalled();
+
+    component.startEditingItem(item);
+    component.editingItemName = ' Leche entera ';
+    await component.saveItemEdit();
+    expect(listsService.renameItem).toHaveBeenCalledWith(item.id, 'Leche entera');
+    expect(component.editingItemId()).toBeNull();
+
+    component.startEditingItem(item);
+    component.cancelItemEdit();
+    expect(listsService.renameItem).toHaveBeenCalledTimes(1);
+    expect(component.editingItemId()).toBeNull();
   });
 });

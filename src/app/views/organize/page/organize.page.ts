@@ -1,20 +1,29 @@
 import { CommonModule } from '@angular/common';
-import { Component, HostListener, inject, signal } from '@angular/core';
+import { Component, ElementRef, HostListener, inject, signal, ViewChild } from '@angular/core';
 import type { OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 
-import { SkeletonListsComponent } from '../../../shared/components/skeletons/skeleton-lists/skeleton-lists.component';
+import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { SegmentedTabsComponent } from '../../../shared/components/segmented-tabs/segmented-tabs.component';
 import type { SegmentedTabOption } from '../../../shared/components/segmented-tabs/segmented-tabs.component';
+import { SkeletonListsComponent } from '../../../shared/components/skeletons/skeleton-lists/skeleton-lists.component';
 import { HeaderComponent } from '../../../shared/header/header.component';
 import { ListsService, type WorkspaceList, type WorkspaceListItem } from '../../../shared/services/lists.service';
 
 @Component({
   selector: 'app-organize',
   standalone: true,
-  imports: [CommonModule, FormsModule, IonContent, HeaderComponent, SegmentedTabsComponent, SkeletonListsComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    IonContent,
+    HeaderComponent,
+    IconComponent,
+    SegmentedTabsComponent,
+    SkeletonListsComponent,
+  ],
   templateUrl: './organize.page.html',
   styleUrls: ['./organize.page.scss'],
 })
@@ -32,15 +41,26 @@ export class OrganizePage implements OnInit, OnDestroy {
   ];
   readonly activeTab = signal<'tasks' | 'lists' | 'notes'>('lists');
   readonly selectedListId = signal<string | null>(null);
+  readonly editingItemId = signal<string | null>(null);
   readonly newListName = signal('');
   readonly newItemName = signal('');
   readonly clearConfirmation = signal(false);
   readonly hideClearConfirmation = signal(false);
   newListNameText = '';
   newItemNameText = '';
+  editingItemName = '';
+  private editingItemOriginalName = '';
   hideClearConfirmationValue = false;
 
   private readonly enterClass = 'organize__enter';
+
+  @ViewChild('itemEditor', { read: ElementRef })
+  set itemEditor(input: ElementRef<HTMLInputElement> | undefined) {
+    if (input) {
+      input.nativeElement.focus();
+      input.nativeElement.select();
+    }
+  }
 
   @HostListener('ionViewWillEnter')
   onViewWillEnter(): void {
@@ -123,9 +143,25 @@ export class OrganizePage implements OnInit, OnDestroy {
     this.newItemNameText = '';
   }
 
-  async renameItem(item: WorkspaceListItem): Promise<void> {
-    const name = window.prompt('Editar elemento', item.name)?.trim();
-    if (name) await this.listsService.renameItem(item.id, name);
+  startEditingItem(item: WorkspaceListItem): void {
+    this.editingItemId.set(item.id);
+    this.editingItemName = item.name;
+    this.editingItemOriginalName = item.name;
+  }
+
+  async saveItemEdit(): Promise<void> {
+    const itemId = this.editingItemId();
+    if (!itemId) return;
+    const name = this.editingItemName.trim();
+    const changed = name !== this.editingItemOriginalName.trim();
+    this.cancelItemEdit();
+    if (name && changed) await this.listsService.renameItem(itemId, name);
+  }
+
+  cancelItemEdit(): void {
+    this.editingItemId.set(null);
+    this.editingItemName = '';
+    this.editingItemOriginalName = '';
   }
 
   async toggleItem(item: WorkspaceListItem): Promise<void> {
