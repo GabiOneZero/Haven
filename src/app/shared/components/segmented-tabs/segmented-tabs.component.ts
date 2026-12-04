@@ -18,6 +18,7 @@ export class SegmentedTabsComponent {
   @Input() options: readonly SegmentedTabOption[] = [];
   @Input() activeId = '';
   @Input() ariaLabel = '';
+  @Input() activeColor = 'var(--haven-question-accent)';
   @Output() tabChange = new EventEmitter<string>();
 
   select(option: SegmentedTabOption): void {

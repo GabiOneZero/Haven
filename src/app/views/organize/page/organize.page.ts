@@ -1,26 +1,38 @@
+import type { CdkDragDrop } from '@angular/cdk/drag-drop';
+import { DragDropModule, moveItemInArray } from '@angular/cdk/drag-drop';
 import { CommonModule } from '@angular/common';
-import { Component, ElementRef, HostListener, inject, signal, ViewChild } from '@angular/core';
+import { Component, effect, ElementRef, HostListener, inject, signal, ViewChild } from '@angular/core';
 import type { OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { IonContent } from '@ionic/angular';
 
 import { IconComponent } from '../../../shared/components/icon/icon.component';
+import { getOwnerStyles } from '../../../shared/components/tag/event-tag.utils';
+import { TagComponent } from '../../../shared/components/tag/tag.component';
 import { SegmentedTabsComponent } from '../../../shared/components/segmented-tabs/segmented-tabs.component';
 import type { SegmentedTabOption } from '../../../shared/components/segmented-tabs/segmented-tabs.component';
 import { SkeletonListsComponent } from '../../../shared/components/skeletons/skeleton-lists/skeleton-lists.component';
 import { HeaderComponent } from '../../../shared/header/header.component';
 import { ListsService, type WorkspaceList, type WorkspaceListItem } from '../../../shared/services/lists.service';
+import {
+  TasksService,
+  type TaskOccurrence,
+  type TaskRecurrence,
+  type WorkspaceTask,
+} from '../../../shared/services/tasks.service';
 
 @Component({
   selector: 'app-organize',
   standalone: true,
   imports: [
     CommonModule,
+    DragDropModule,
     FormsModule,
     IonContent,
     HeaderComponent,
     IconComponent,
+    TagComponent,
     SegmentedTabsComponent,
     SkeletonListsComponent,
   ],
@@ -29,17 +41,27 @@ import { ListsService, type WorkspaceList, type WorkspaceListItem } from '../../
 })
 export class OrganizePage implements OnInit, OnDestroy {
   private readonly listsService = inject(ListsService);
+  private readonly tasksService = inject(TasksService);
   private readonly route = inject(ActivatedRoute);
 
   readonly loading = this.listsService.loading;
   readonly syncing = this.listsService.syncing;
+  readonly offline = this.listsService.offline;
   readonly error = this.listsService.error;
   readonly organizeTabs: readonly SegmentedTabOption[] = [
-    { id: 'tasks', label: 'Tareas', hint: 'Próximamente', disabled: true, ariaLabel: 'Tareas, próximamente' },
+    { id: 'tasks', label: 'Tareas' },
     { id: 'lists', label: 'Listas' },
     { id: 'notes', label: 'Notas', hint: 'Próximamente', disabled: true, ariaLabel: 'Notas, próximamente' },
   ];
   readonly activeTab = signal<'tasks' | 'lists' | 'notes'>('lists');
+  readonly taskSection = signal<'pending' | 'completed' | 'recurring'>('pending');
+  readonly taskAssigneeFilter = signal<'all' | string>('all');
+  readonly taskModalOpen = signal(false);
+  readonly taskClearConfirmation = signal(false);
+  readonly taskTitle = signal('');
+  readonly taskAssignedTo = signal<string | null>(null);
+  readonly taskWeekly = signal(false);
+  private taskModalOpener: HTMLElement | null = null;
   readonly selectedListId = signal<string | null>(null);
   readonly editingItemId = signal<string | null>(null);
   readonly newListName = signal('');
@@ -60,6 +82,21 @@ export class OrganizePage implements OnInit, OnDestroy {
       input.nativeElement.focus();
       input.nativeElement.select();
     }
+  }
+
+  constructor() {
+    // If the selected list is deleted locally or by the other workspace member,
+    // fall back to the shopping list (or the first available one).
+    effect(() => {
+      const lists = this.lists;
+      const selectedListId = this.selectedListId();
+      if (lists.length === 0) return;
+      if (selectedListId && lists.some((list) => list.id === selectedListId)) return;
+
+      const fallback = lists.find((list) => list.isDefault) ?? lists[0];
+      this.selectedListId.set(fallback.id);
+      sessionStorage.setItem('haven-selected-list', fallback.id);
+    });
   }
 
   @HostListener('ionViewWillEnter')
@@ -94,6 +131,181 @@ export class OrganizePage implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.listsService.destroy();
+    this.tasksService.destroy();
+  }
+
+  get taskLoading(): boolean {
+    return this.tasksService.loading();
+  }
+
+  get taskSyncing(): boolean {
+    return this.tasksService.syncing();
+  }
+
+  get taskOffline(): boolean {
+    return this.tasksService.offline();
+  }
+
+  get taskError(): string | null {
+    return this.tasksService.error();
+  }
+
+  get taskMembers() {
+    return this.tasksService.members();
+  }
+
+  get pendingOccurrences(): TaskOccurrence[] {
+    return this.filteredOccurrences('pending').sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+  }
+
+  get completedOccurrences(): TaskOccurrence[] {
+    return this.filteredOccurrences('completed').sort((a, b) =>
+      (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt),
+    );
+  }
+
+  get recurringTasks(): Array<{ task: WorkspaceTask; recurrence: TaskRecurrence; occurrence: TaskOccurrence | null }> {
+    const activeTaskIds = new Set(this.tasksService.tasks().map((task) => task.id));
+    return this.tasksService
+      .recurrences()
+      .filter((recurrence) => activeTaskIds.has(recurrence.taskId))
+      .map((recurrence) => ({
+        task: this.tasksService.tasks().find((task) => task.id === recurrence.taskId)!,
+        recurrence,
+        occurrence:
+          this.tasksService
+            .occurrences()
+            .filter((occurrence) => occurrence.taskId === recurrence.taskId && occurrence.status === 'pending')
+            .sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt))[0] ?? null,
+      }))
+      .filter((entry) => this.matchesAssignee(entry.task.assignedTo))
+      .sort((a, b) => (a.recurrence.nextOccurrence ?? '').localeCompare(b.recurrence.nextOccurrence ?? ''));
+  }
+
+  getMemberName(userId: string | null): string {
+    if (!userId) return 'Sin asignar';
+    return this.taskMembers.find((member) => member.id === userId)?.displayName ?? 'Miembro';
+  }
+
+  getTaskAssigneeTagStyle(userId: string | null): { backgroundColor: string; textColor: string } {
+    const member = this.taskMembers.find((entry) => entry.id === userId);
+    if (!member) {
+      return { backgroundColor: '#E5E7EB', textColor: '#374151' };
+    }
+
+    const ownerStyles = getOwnerStyles(member.displayName);
+    return { backgroundColor: ownerStyles.badgeBg, textColor: ownerStyles.badgeText };
+  }
+
+  getAssigneeChipStyle(filter: string): { backgroundColor: string; borderColor: string; color: string } {
+    if (this.taskAssigneeFilter() !== filter) {
+      return {
+        backgroundColor: 'var(--haven-nav-background)',
+        borderColor: 'var(--haven-card-border)',
+        color: 'var(--haven-icon-unselected)',
+      };
+    }
+
+    if (filter === 'all') {
+      return {
+        backgroundColor: 'var(--haven-event-badge-green-bg)',
+        borderColor: 'var(--haven-event-line-green)',
+        color: 'var(--haven-event-badge-green-text)',
+      };
+    }
+
+    const member = this.taskMembers.find((entry) => entry.id === filter);
+    const displayName = member?.displayName.trim().toLocaleLowerCase('es-ES');
+    if (member && (displayName === 'gabi' || displayName === 'aldara')) {
+      const ownerStyles = getOwnerStyles(member.displayName);
+      return {
+        backgroundColor: ownerStyles.badgeBg,
+        borderColor: ownerStyles.line,
+        color: ownerStyles.badgeText,
+      };
+    }
+
+    return {
+      backgroundColor: 'var(--haven-event-badge-green-bg)',
+      borderColor: 'var(--haven-event-line-green)',
+      color: 'var(--haven-event-badge-green-text)',
+    };
+  }
+
+  formatTaskDate(value: string | null): string {
+    if (!value) return 'Sin próxima fecha';
+    const date = new Date(value);
+    return new Intl.DateTimeFormat('es', { weekday: 'short', day: 'numeric', month: 'short' }).format(date);
+  }
+
+  openTaskModal(event?: Event): void {
+    this.taskModalOpener = event?.currentTarget as HTMLElement | null;
+    this.taskTitle.set('');
+    this.taskAssignedTo.set(this.tasksService.getCurrentUserId());
+    this.taskWeekly.set(false);
+    this.taskModalOpen.set(true);
+  }
+
+  closeTaskModal(): void {
+    this.taskModalOpen.set(false);
+    queueMicrotask(() => this.taskModalOpener?.focus());
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscape(): void {
+    if (this.taskModalOpen()) this.closeTaskModal();
+  }
+
+  setTaskSection(section: string): void {
+    if (section === 'pending' || section === 'completed' || section === 'recurring') {
+      this.taskSection.set(section);
+    }
+  }
+
+  async saveTask(): Promise<void> {
+    const success = await this.tasksService.createTask({
+      title: this.taskTitle(),
+      assignedTo: this.taskAssignedTo(),
+      isWeeklyRecurrent: this.taskWeekly(),
+    });
+    if (success) this.closeTaskModal();
+  }
+
+  async toggleTaskOccurrence(occurrence: TaskOccurrence): Promise<void> {
+    if (occurrence.status === 'completed') {
+      await this.tasksService.uncompleteOccurrence(occurrence.id);
+    } else {
+      await this.tasksService.completeOccurrence(occurrence.id);
+    }
+  }
+
+  requestClearTaskCompleted(): void {
+    this.taskClearConfirmation.set(true);
+  }
+
+  cancelClearTaskCompleted(): void {
+    this.taskClearConfirmation.set(false);
+  }
+
+  async clearTaskCompleted(): Promise<void> {
+    const success = await this.tasksService.clearCompleted();
+    if (success) this.taskClearConfirmation.set(false);
+  }
+
+  private filteredOccurrences(status: 'pending' | 'completed'): TaskOccurrence[] {
+    return this.tasksService
+      .occurrences()
+      .filter(
+        (occurrence) =>
+          occurrence.status === status &&
+          occurrence.task?.isActive !== false &&
+          this.matchesAssignee(occurrence.task?.assignedTo ?? null),
+      );
+  }
+
+  private matchesAssignee(assignedTo: string | null): boolean {
+    const filter = this.taskAssigneeFilter();
+    return filter === 'all' || assignedTo === filter;
   }
 
   get lists(): WorkspaceList[] {
@@ -193,9 +405,31 @@ export class OrganizePage implements OnInit, OnDestroy {
     this.clearConfirmation.set(false);
   }
 
+  async onListDrop(event: CdkDragDrop<WorkspaceList[]>): Promise<void> {
+    if (event.previousIndex === event.currentIndex) return;
+
+    const orderedLists = [...this.lists];
+    moveItemInArray(orderedLists, event.previousIndex, event.currentIndex);
+    await this.listsService.reorderLists(orderedLists.map((list) => list.id));
+  }
+
+  async onItemDrop(event: CdkDragDrop<WorkspaceListItem[]>): Promise<void> {
+    const listId = this.selectedListId();
+    if (!listId || event.previousIndex === event.currentIndex) return;
+
+    const orderedItems = [...this.items];
+    moveItemInArray(orderedItems, event.previousIndex, event.currentIndex);
+    await this.listsService.reorderItems(
+      listId,
+      orderedItems.map((item) => item.id),
+    );
+  }
+
   setActiveTab(tab: string): void {
-    if (tab === 'lists') {
-      this.activeTab.set(tab);
+    if (tab !== 'tasks' && tab !== 'lists' && tab !== 'notes') return;
+    this.activeTab.set(tab);
+    if (tab === 'tasks' && this.tasksService.tasks().length === 0 && this.tasksService.occurrences().length === 0) {
+      void this.tasksService.load();
     }
   }
 }

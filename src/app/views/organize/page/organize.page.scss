@@ -25,3 +25,54 @@
   background: #e9e6da;
 }
 
+.organize__assignee-chip {
+  box-sizing: border-box;
+  background-clip: padding-box;
+}
+
+.organize__task-section-button {
+  border: 1px solid var(--haven-icon-unselected);
+  border-radius: 0.95rem !important;
+  background: transparent;
+}
+
+.organize__task-section-button.active {
+  border-color: var(--haven-highlight);
+  background: transparent;
+  color: var(--haven-highlight);
+}
+
+.organize__task-checkbox {
+  margin: 0;
+  appearance: none;
+  cursor: pointer;
+
+  &:checked {
+    border-color: var(--haven-highlight);
+    background-color: var(--haven-highlight);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m3.5 8.5 3 3 6-7' fill='none' stroke='%23171716' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-position: center;
+    background-repeat: no-repeat;
+    background-size: 80%;
+  }
+}
+
+.organize__task-card-content.completed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.cdk-drag-preview {
+  box-shadow: 0 5px 15px rgb(0 0 0 / 35%);
+  opacity: 0.95;
+  user-select: none;
+}
+
+.cdk-drag-placeholder {
+  opacity: 0.25;
+}
+
+.cdk-drag-animating,
+.cdk-drop-list-dragging .cdk-drag:not(.cdk-drag-placeholder) {
+  transition: transform 250ms cubic-bezier(0, 0, 0.2, 1);
+}

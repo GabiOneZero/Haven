@@ -25,7 +25,7 @@
   cursor: pointer;
 
   &.active {
-    background: var(--haven-question-accent);
+    background: var(--segmented-tab-active-color, var(--haven-question-accent));
     color: var(--haven-icon-selected);
   }
 

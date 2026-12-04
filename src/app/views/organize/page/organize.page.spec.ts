@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ListsService } from '../../../shared/services/lists.service';
 import type { WorkspaceListItem } from '../../../shared/services/lists.service';
+import { TasksService } from '../../../shared/services/tasks.service';
 
 import { OrganizePage } from './organize.page';
 
@@ -19,6 +20,7 @@ describe('OrganizePage', () => {
     const listsService = {
       loading: loadingState,
       syncing: signal(false),
+      offline: signal(false),
       error: signal<string | null>(null),
       lists: signal([]),
       items: signal([]),
@@ -34,10 +36,33 @@ describe('OrganizePage', () => {
       toggleItem: vi.fn(),
       deleteItem: vi.fn(),
       clearCompleted: vi.fn(),
+      reorderLists: vi.fn().mockResolvedValue(undefined),
+      reorderItems: vi.fn().mockResolvedValue(undefined),
+    };
+    const tasksService = {
+      loading: signal(false),
+      syncing: signal(false),
+      offline: signal(false),
+      error: signal<string | null>(null),
+      tasks: signal([]),
+      occurrences: signal([]),
+      recurrences: signal([]),
+      members: signal([]),
+      load: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn(),
+      getCurrentUserId: vi.fn(() => 'user-1'),
+      createTask: vi.fn().mockResolvedValue(true),
+      completeOccurrence: vi.fn().mockResolvedValue(true),
+      uncompleteOccurrence: vi.fn().mockResolvedValue(true),
+      clearCompleted: vi.fn().mockResolvedValue(true),
     };
     await TestBed.configureTestingModule({
       imports: [OrganizePage],
-      providers: [provideRouter([]), { provide: ListsService, useValue: listsService }],
+      providers: [
+        provideRouter([]),
+        { provide: ListsService, useValue: listsService },
+        { provide: TasksService, useValue: tasksService },
+      ],
     }).compileComponents();
     fixture = TestBed.createComponent(OrganizePage);
     component = fixture.componentInstance;
@@ -81,5 +106,56 @@ describe('OrganizePage', () => {
     component.cancelItemEdit();
     expect(listsService.renameItem).toHaveBeenCalledTimes(1);
     expect(component.editingItemId()).toBeNull();
+  });
+
+  it('activates tasks lazily and opens the task modal', () => {
+    component.setActiveTab('tasks');
+    expect(component.activeTab()).toBe('tasks');
+    expect(TestBed.inject(TasksService).load).toHaveBeenCalled();
+
+    component.openTaskModal();
+    expect(component.taskModalOpen()).toBe(true);
+  });
+
+  it('uses the existing green, orange, and purple palettes for assignee chips', () => {
+    const tasksService = TestBed.inject(TasksService);
+    tasksService.members.set([
+      { id: 'user-1', displayName: 'Gabi' },
+      { id: 'user-2', displayName: 'Aldara' },
+    ]);
+
+    component.taskAssigneeFilter.set('all');
+    expect(component.getAssigneeChipStyle('all')).toEqual({
+      backgroundColor: 'var(--haven-event-badge-green-bg)',
+      borderColor: 'var(--haven-event-line-green)',
+      color: 'var(--haven-event-badge-green-text)',
+    });
+
+    component.taskAssigneeFilter.set('user-1');
+    expect(component.getAssigneeChipStyle('user-1').backgroundColor).toBe('var(--haven-event-badge-orange-bg)');
+
+    component.taskAssigneeFilter.set('user-2');
+    expect(component.getAssigneeChipStyle('user-2').backgroundColor).toBe('var(--haven-event-badge-purple-bg)');
+  });
+
+  it('uses the agenda tag palette for task assignees', () => {
+    const tasksService = TestBed.inject(TasksService);
+    tasksService.members.set([
+      { id: 'user-1', displayName: 'Gabi' },
+      { id: 'user-2', displayName: 'Aldara' },
+    ]);
+
+    expect(component.getTaskAssigneeTagStyle('user-1')).toEqual({
+      backgroundColor: 'var(--haven-event-badge-orange-bg)',
+      textColor: 'var(--haven-event-badge-orange-text)',
+    });
+    expect(component.getTaskAssigneeTagStyle('user-2')).toEqual({
+      backgroundColor: 'var(--haven-event-badge-purple-bg)',
+      textColor: 'var(--haven-event-badge-purple-text)',
+    });
+    expect(component.getTaskAssigneeTagStyle(null)).toEqual({
+      backgroundColor: '#E5E7EB',
+      textColor: '#374151',
+    });
   });
 });
