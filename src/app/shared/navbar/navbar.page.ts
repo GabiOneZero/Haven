@@ -11,7 +11,7 @@ import { AuthService } from '../services/auth.service';
 const QUICK_ADD_ROUTES: Record<QuickAddKind, string> = {
   event: '/tabs/event-form',
   shopping: '/tabs/organize?list=shopping',
-  task: '/tabs/organize',
+  task: '/tabs/organize?tab=tasks',
   note: '/tabs/organize',
 };
 

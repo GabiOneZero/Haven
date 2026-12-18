@@ -6,6 +6,7 @@ import type { OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute } from '@angular/router';
 import { IonContent } from '@ionic/angular';
+import type { Subscription } from 'rxjs';
 
 import { IconComponent } from '../../../shared/components/icon/icon.component';
 import { getOwnerStyles } from '../../../shared/components/tag/event-tag.utils';
@@ -62,6 +63,7 @@ export class OrganizePage implements OnInit, OnDestroy {
   readonly taskAssignedTo = signal<string | null>(null);
   readonly taskWeekly = signal(false);
   private taskModalOpener: HTMLElement | null = null;
+  private routeParamsSubscription?: Subscription;
   readonly selectedListId = signal<string | null>(null);
   readonly editingItemId = signal<string | null>(null);
   readonly newListName = signal('');
@@ -117,19 +119,31 @@ export class OrganizePage implements OnInit, OnDestroy {
 
   async ngOnInit(): Promise<void> {
     await this.listsService.load();
-    const requestedList = this.route.snapshot.queryParamMap.get('list');
     const rememberedList = sessionStorage.getItem('haven-selected-list');
     const shopping = this.listsService.getActiveLists().find((list) => list.key === 'shopping');
-    const requested =
-      requestedList === 'shopping'
-        ? shopping
-        : this.listsService.getActiveLists().find((list) => list.id === requestedList);
     this.selectedListId.set(
-      requested?.id ?? rememberedList ?? shopping?.id ?? this.listsService.getActiveLists()[0]?.id ?? null,
+      rememberedList ?? shopping?.id ?? this.listsService.getActiveLists()[0]?.id ?? null,
     );
+
+    this.routeParamsSubscription = this.route.queryParamMap.subscribe((params) => {
+      const listParam = params.get('list');
+      const requestedList =
+        listParam === 'shopping'
+          ? shopping
+          : this.listsService.getActiveLists().find((list) => list.id === listParam);
+
+      if (requestedList) this.selectList(requestedList.id);
+
+      if (params.get('tab') === 'tasks') {
+        this.setActiveTab('tasks');
+      } else if (listParam === 'shopping') {
+        this.setActiveTab('lists');
+      }
+    });
   }
 
   ngOnDestroy(): void {
+    this.routeParamsSubscription?.unsubscribe();
     this.listsService.destroy();
     this.tasksService.destroy();
   }

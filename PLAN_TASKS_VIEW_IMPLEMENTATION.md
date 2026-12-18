@@ -1,3 +1,6 @@
+- __Compra (Shopping)__ → Takes you directly to the shopping list view via `/tabs/organize?list=shopping`
+
+- __Tarea (Task)__ → Takes you to the specific task view via `/tabs/organize?tab=tasks`
 # Plan detallado: vista de Tareas en Organizar
 
 ## Objetivo

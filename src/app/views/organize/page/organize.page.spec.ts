@@ -1,7 +1,8 @@
 import { signal } from '@angular/core';
 import type { ComponentFixture } from '@angular/core/testing';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject } from 'rxjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ListsService } from '../../../shared/services/lists.service';
@@ -14,9 +15,15 @@ describe('OrganizePage', () => {
   let component: OrganizePage;
   let fixture: ComponentFixture<OrganizePage>;
   let loadingState = signal(false);
+  let routeParams: BehaviorSubject<ReturnType<typeof convertToParamMap>>;
 
   beforeEach(async () => {
     loadingState = signal(false);
+    routeParams = new BehaviorSubject(convertToParamMap({}));
+    const availableLists = [
+      { id: 'shopping-list', key: 'shopping', name: 'Compra', isDefault: true },
+      { id: 'other-list', key: 'other', name: 'Otra', isDefault: false },
+    ];
     const listsService = {
       loading: loadingState,
       syncing: signal(false),
@@ -26,7 +33,7 @@ describe('OrganizePage', () => {
       items: signal([]),
       load: vi.fn().mockResolvedValue(undefined),
       destroy: vi.fn(),
-      getActiveLists: vi.fn(() => []),
+      getActiveLists: vi.fn(() => availableLists),
       getActiveItems: vi.fn(() => []),
       createList: vi.fn(),
       renameList: vi.fn(),
@@ -60,6 +67,7 @@ describe('OrganizePage', () => {
       imports: [OrganizePage],
       providers: [
         provideRouter([]),
+        { provide: ActivatedRoute, useValue: { queryParamMap: routeParams.asObservable() } },
         { provide: ListsService, useValue: listsService },
         { provide: TasksService, useValue: tasksService },
       ],
@@ -115,6 +123,19 @@ describe('OrganizePage', () => {
 
     component.openTaskModal();
     expect(component.taskModalOpen()).toBe(true);
+  });
+
+  it('switches to the requested view when quick-add query params change', async () => {
+    await fixture.whenStable();
+
+    routeParams.next(convertToParamMap({ tab: 'tasks' }));
+    expect(component.activeTab()).toBe('tasks');
+    expect(TestBed.inject(TasksService).load).toHaveBeenCalled();
+
+    component.selectList('other-list');
+    routeParams.next(convertToParamMap({ list: 'shopping' }));
+    expect(component.activeTab()).toBe('lists');
+    expect(component.selectedListId()).toBe('shopping-list');
   });
 
   it('uses the existing green, orange, and purple palettes for assignee chips', () => {

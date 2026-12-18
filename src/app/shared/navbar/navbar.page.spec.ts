@@ -72,6 +72,16 @@ describe('NavbarPage', () => {
     expect(router.navigateByUrl).toHaveBeenCalledWith('/tabs/organize?list=shopping');
   });
 
+  it('routes a new task directly to the tasks view', async () => {
+    component.openQuickAdd();
+    await fixture.whenStable();
+
+    quickAddTiles()[2].click();
+    await fixture.whenStable();
+
+    expect(router.navigateByUrl).toHaveBeenCalledWith('/tabs/organize?tab=tasks');
+  });
+
   it('routes a new event to the event form', async () => {
     component.openQuickAdd();
     await fixture.whenStable();
