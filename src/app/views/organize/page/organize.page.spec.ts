@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ListsService } from '../../../shared/services/lists.service';
 import type { WorkspaceListItem } from '../../../shared/services/lists.service';
+import { NotesService, type WorkspaceNote } from '../../../shared/services/notes.service';
 import { TasksService } from '../../../shared/services/tasks.service';
 
 import { OrganizePage } from './organize.page';
@@ -63,6 +64,28 @@ describe('OrganizePage', () => {
       uncompleteOccurrence: vi.fn().mockResolvedValue(true),
       clearCompleted: vi.fn().mockResolvedValue(true),
     };
+    const notesService = {
+      notes: signal<WorkspaceNote[]>([]),
+      members: signal([]),
+      loaded: signal(false),
+      loading: signal(false),
+      syncing: signal(false),
+      offline: signal(false),
+      error: signal<string | null>(null),
+      load: vi.fn().mockResolvedValue(undefined),
+      refresh: vi.fn().mockResolvedValue(undefined),
+      createNote: vi.fn().mockResolvedValue(true),
+      updateNote: vi.fn().mockResolvedValue(true),
+      deleteNote: vi.fn().mockResolvedValue(true),
+      getCurrentUserId: vi.fn(() => 'user-1'),
+      getAuthorName: vi.fn((userId: string | null) => {
+        if (userId === 'user-1') return 'Gabi';
+        if (userId === 'user-2') return 'Aldara';
+        return 'Miembro';
+      }),
+      isNoteOwnedByCurrent: vi.fn(() => true),
+      destroy: vi.fn(),
+    };
     await TestBed.configureTestingModule({
       imports: [OrganizePage],
       providers: [
@@ -70,6 +93,7 @@ describe('OrganizePage', () => {
         { provide: ActivatedRoute, useValue: { queryParamMap: routeParams.asObservable() } },
         { provide: ListsService, useValue: listsService },
         { provide: TasksService, useValue: tasksService },
+        { provide: NotesService, useValue: notesService },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(OrganizePage);
@@ -178,5 +202,97 @@ describe('OrganizePage', () => {
       backgroundColor: '#E5E7EB',
       textColor: '#374151',
     });
+  });
+
+  function noteFixture(overrides: Partial<WorkspaceNote> = {}): WorkspaceNote {
+    return {
+      id: 'note-1',
+      workspaceId: 'workspace-1',
+      createdBy: 'user-1',
+      title: null,
+      content: 'Este finde nos escapamos. Sin prisas, solo nosotros dos.',
+      visibility: null,
+      isPinned: false,
+      isArchived: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ...overrides,
+    };
+  }
+
+  it('enables the notes tab and loads notes lazily', () => {
+    const notesService = TestBed.inject(NotesService);
+    expect(notesService.load).not.toHaveBeenCalled();
+
+    component.setActiveTab('notes');
+    expect(component.activeTab()).toBe('notes');
+    expect(notesService.load).toHaveBeenCalledTimes(1);
+
+    notesService.loaded.set(true);
+    component.setActiveTab('notes');
+    expect(notesService.load).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds a trimmed note and clears the composer on success', async () => {
+    const notesService = TestBed.inject(NotesService);
+    component.noteText = '  He dejado tu café favorito listo  ';
+
+    await component.addNote();
+
+    expect(notesService.createNote).toHaveBeenCalledWith('He dejado tu café favorito listo');
+    expect(component.noteText).toBe('');
+
+    component.noteText = '   ';
+    await component.addNote();
+    expect(notesService.createNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('activates the notes tab from the tab=notes query param', async () => {
+    await fixture.whenStable();
+    const notesService = TestBed.inject(NotesService);
+    notesService.load.mockClear();
+
+    routeParams.next(convertToParamMap({ tab: 'notes' }));
+    await fixture.whenStable();
+
+    expect(component.activeTab()).toBe('notes');
+    expect(notesService.load).toHaveBeenCalledTimes(1);
+  });
+
+  it('only the author can confirm deletion, editing, or removing a note', async () => {
+    const notesService = TestBed.inject(NotesService);
+    const own = noteFixture();
+    const foreign = noteFixture({ id: 'note-2', createdBy: 'user-2' });
+    notesService.notes.set([foreign, own]);
+
+    component.requestDeleteNote(foreign);
+    expect(component.noteDeleteConfirmation()).toBeNull();
+    component.startEditingNote(foreign);
+    expect(component.editingNoteId()).toBeNull();
+
+    component.requestDeleteNote(own);
+    expect(component.noteDeleteConfirmation()).toBe(own.id);
+    await component.deleteNote(own.id);
+    expect(notesService.deleteNote).toHaveBeenCalledWith(own.id);
+    expect(component.noteDeleteConfirmation()).toBeNull();
+  });
+
+  it('saves inline note edits only when the content changed', async () => {
+    const notesService = TestBed.inject(NotesService);
+    const own = noteFixture({ content: 'Hola' });
+    notesService.notes.set([own]);
+
+    component.startEditingNote(own);
+    expect(component.editingNoteId()).toBe(own.id);
+
+    component.editingNoteText = '  Hola  ';
+    await component.saveNoteEdit();
+    expect(notesService.updateNote).not.toHaveBeenCalled();
+
+    component.startEditingNote(own);
+    component.editingNoteText = 'Hola de nuevo';
+    await component.saveNoteEdit();
+    expect(notesService.updateNote).toHaveBeenCalledWith(own.id, 'Hola de nuevo');
+    expect(component.editingNoteId()).toBeNull();
   });
 });

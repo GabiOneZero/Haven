@@ -92,6 +92,17 @@ describe('NavbarPage', () => {
     expect(router.navigateByUrl).toHaveBeenCalledWith('/tabs/event-form');
   });
 
+  it('routes a new note to the notes view', async () => {
+    component.openQuickAdd();
+    await fixture.whenStable();
+
+    quickAddTiles()[3].click();
+    await fixture.whenStable();
+
+    expect(component.isQuickAddOpen()).toBe(false);
+    expect(router.navigateByUrl).toHaveBeenCalledWith('/tabs/organize?tab=notes');
+  });
+
   it('closes the sheet when the backdrop is tapped', async () => {
     component.openQuickAdd();
     await fixture.whenStable();

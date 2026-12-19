@@ -16,6 +16,7 @@ import type { SegmentedTabOption } from '../../../shared/components/segmented-ta
 import { SkeletonListsComponent } from '../../../shared/components/skeletons/skeleton-lists/skeleton-lists.component';
 import { HeaderComponent } from '../../../shared/header/header.component';
 import { ListsService, type WorkspaceList, type WorkspaceListItem } from '../../../shared/services/lists.service';
+import { NotesService, type WorkspaceNote } from '../../../shared/services/notes.service';
 import {
   TasksService,
   type TaskOccurrence,
@@ -43,6 +44,7 @@ import {
 export class OrganizePage implements OnInit, OnDestroy {
   private readonly listsService = inject(ListsService);
   private readonly tasksService = inject(TasksService);
+  private readonly notesService = inject(NotesService);
   private readonly route = inject(ActivatedRoute);
 
   readonly loading = this.listsService.loading;
@@ -52,7 +54,7 @@ export class OrganizePage implements OnInit, OnDestroy {
   readonly organizeTabs: readonly SegmentedTabOption[] = [
     { id: 'tasks', label: 'Tareas' },
     { id: 'lists', label: 'Listas' },
-    { id: 'notes', label: 'Notas', hint: 'Próximamente', disabled: true, ariaLabel: 'Notas, próximamente' },
+    { id: 'notes', label: 'Notas' },
   ];
   readonly activeTab = signal<'tasks' | 'lists' | 'notes'>('lists');
   readonly taskSection = signal<'pending' | 'completed' | 'recurring'>('pending');
@@ -75,6 +77,12 @@ export class OrganizePage implements OnInit, OnDestroy {
   editingItemName = '';
   private editingItemOriginalName = '';
   hideClearConfirmationValue = false;
+  noteText = '';
+  readonly noteDeleteConfirmation = signal<string | null>(null);
+  readonly editingNoteId = signal<string | null>(null);
+  editingNoteText = '';
+  private editingNoteOriginalText = '';
+  private noteComposer?: ElementRef<HTMLTextAreaElement>;
 
   private readonly enterClass = 'organize__enter';
 
@@ -84,6 +92,11 @@ export class OrganizePage implements OnInit, OnDestroy {
       input.nativeElement.focus();
       input.nativeElement.select();
     }
+  }
+
+  @ViewChild('noteComposer', { read: ElementRef })
+  set noteComposerRef(ref: ElementRef<HTMLTextAreaElement> | undefined) {
+    this.noteComposer = ref;
   }
 
   constructor() {
@@ -136,6 +149,8 @@ export class OrganizePage implements OnInit, OnDestroy {
 
       if (params.get('tab') === 'tasks') {
         this.setActiveTab('tasks');
+      } else if (params.get('tab') === 'notes') {
+        this.setActiveTab('notes');
       } else if (listParam === 'shopping') {
         this.setActiveTab('lists');
       }
@@ -146,6 +161,7 @@ export class OrganizePage implements OnInit, OnDestroy {
     this.routeParamsSubscription?.unsubscribe();
     this.listsService.destroy();
     this.tasksService.destroy();
+    this.notesService.destroy();
   }
 
   get taskLoading(): boolean {
@@ -268,6 +284,7 @@ export class OrganizePage implements OnInit, OnDestroy {
   @HostListener('document:keydown.escape')
   onEscape(): void {
     if (this.taskModalOpen()) this.closeTaskModal();
+    if (this.noteDeleteConfirmation()) this.cancelDeleteNote();
   }
 
   setTaskSection(section: string): void {
@@ -320,6 +337,98 @@ export class OrganizePage implements OnInit, OnDestroy {
   private matchesAssignee(assignedTo: string | null): boolean {
     const filter = this.taskAssigneeFilter();
     return filter === 'all' || assignedTo === filter;
+  }
+
+  get notes(): WorkspaceNote[] {
+    return this.notesService.notes();
+  }
+
+  get noteLoading(): boolean {
+    return this.notesService.loading();
+  }
+
+  get noteSyncing(): boolean {
+    return this.notesService.syncing();
+  }
+
+  get noteOffline(): boolean {
+    return this.notesService.offline();
+  }
+
+  get noteError(): string | null {
+    return this.notesService.error();
+  }
+
+  getNoteAuthorName(userId: string | null): string {
+    return this.notesService.getAuthorName(userId);
+  }
+
+  isNoteAuthor(note: WorkspaceNote): boolean {
+    return note.createdBy === this.notesService.getCurrentUserId();
+  }
+
+  getNoteCardModifier(note: WorkspaceNote): 'aldara' | 'gabi' {
+    return this.getNoteAuthorName(note.createdBy).trim().toLocaleLowerCase('es-ES') === 'aldara'
+      ? 'aldara'
+      : 'gabi';
+  }
+
+  formatNoteDate(value: string): string {
+    const date = new Date(value);
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const startOfNote = new Date(date);
+    startOfNote.setHours(0, 0, 0, 0);
+    const days = Math.round((startOfToday.getTime() - startOfNote.getTime()) / 86_400_000);
+    if (days === 0) return 'Hoy';
+    if (days === 1) return 'Ayer';
+    return new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short' }).format(date);
+  }
+
+  async addNote(): Promise<void> {
+    if (!this.noteText.trim()) return;
+    const success = await this.notesService.createNote(this.noteText);
+    if (success) {
+      this.noteText = '';
+      this.noteComposer?.nativeElement.focus();
+    }
+  }
+
+  startEditingNote(note: WorkspaceNote): void {
+    if (!this.isNoteAuthor(note) || this.noteDeleteConfirmation() || this.editingNoteId()) return;
+    this.editingNoteId.set(note.id);
+    this.editingNoteText = note.content;
+    this.editingNoteOriginalText = note.content;
+  }
+
+  async saveNoteEdit(): Promise<void> {
+    const noteId = this.editingNoteId();
+    if (!noteId) return;
+    const cleaned = this.editingNoteText.trim();
+    const changed = cleaned !== this.editingNoteOriginalText.trim();
+    this.cancelNoteEdit();
+    if (cleaned && changed) await this.notesService.updateNote(noteId, cleaned);
+  }
+
+  cancelNoteEdit(): void {
+    this.editingNoteId.set(null);
+    this.editingNoteText = '';
+    this.editingNoteOriginalText = '';
+  }
+
+  requestDeleteNote(note: WorkspaceNote): void {
+    if (!this.isNoteAuthor(note)) return;
+    this.cancelNoteEdit();
+    this.noteDeleteConfirmation.set(note.id);
+  }
+
+  cancelDeleteNote(): void {
+    this.noteDeleteConfirmation.set(null);
+  }
+
+  async deleteNote(noteId: string): Promise<void> {
+    const success = await this.notesService.deleteNote(noteId);
+    if (success) this.noteDeleteConfirmation.set(null);
   }
 
   get lists(): WorkspaceList[] {
@@ -444,6 +553,9 @@ export class OrganizePage implements OnInit, OnDestroy {
     this.activeTab.set(tab);
     if (tab === 'tasks' && this.tasksService.tasks().length === 0 && this.tasksService.occurrences().length === 0) {
       void this.tasksService.load();
+    }
+    if (tab === 'notes' && !this.notesService.loaded()) {
+      void this.notesService.load();
     }
   }
 }
